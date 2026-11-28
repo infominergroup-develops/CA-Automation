@@ -4,7 +4,7 @@ import { zId, zText } from '../shared.ts';
 import { db } from '../firestore/client.ts';
 import { HttpError, auditReq, h, parse, requireRole } from '../firestore/http.ts';
 import { FieldValue, newId, now, query } from '../firestore/store.ts';
-import { C, type ClientGroupDoc, type ClientSetDoc, type CompanyDoc, type DesignationDoc, type TaskNameDoc, type UserDoc, type WorkTypeDoc } from '../firestore/types.ts';
+import { C, type ClientGroupDoc, type ClientSetDoc, type CompanyDoc, type DesignationDoc, type FaqDoc, type TaskNameDoc, type UserDoc, type WorkTypeDoc } from '../firestore/types.ts';
 import { RIGHTS, ROLE_RIGHTS, rightsOf } from '../firestore/rights.ts';
 
 /** The client master: work types per client, named client groups given to staff, and clients ticked per employee. */
@@ -61,6 +61,41 @@ export async function taskName(id: string): Promise<string> {
   if (!t) throw new HttpError(400, 'Choose a task from the list.');
   return t.name;
 }
+
+/* ---------- Help & FAQ (directors post, all staff read) ---------- */
+
+const faqBody = z.object({ topic: zText(60).default(''), question: zText(300).min(5, 'Write the question in at least 5 letters.'), answer: zText(10000).min(2, 'Write an answer.') });
+
+masterRouter.get('/faqs', requireRole('director', 'manager', 'employee'), h(async (_req, res) => {
+  res.json((await query<FaqDoc>(C.faqs)).sort((a, b) => a.topic.localeCompare(b.topic) || a.question.localeCompare(b.question)));
+}));
+
+masterRouter.post('/faqs', director, h(async (req, res) => {
+  const b = parse(faqBody, req.body);
+  const at = now();
+  const doc: FaqDoc = { id: newId(), ...b, created_by: req.user!.id, created_at: at, updated_by: req.user!.id, updated_at: at };
+  await db.collection(C.faqs).doc(doc.id).set(doc);
+  await auditReq(req, { action: 'faq.added', objectType: 'faq', objectId: doc.id, details: { question: b.question } });
+  res.status(201).json(doc);
+}));
+
+masterRouter.put('/faqs/:id', director, h(async (req, res) => {
+  const b = parse(faqBody, req.body);
+  const ref = db.collection(C.faqs).doc(String(req.params.id));
+  if (!(await ref.get()).exists) throw new HttpError(404, 'Not found.');
+  await ref.update({ ...b, updated_by: req.user!.id, updated_at: now() });
+  await auditReq(req, { action: 'faq.changed', objectType: 'faq', objectId: ref.id, details: { question: b.question } });
+  res.json({ ok: true });
+}));
+
+masterRouter.delete('/faqs/:id', director, h(async (req, res) => {
+  const ref = db.collection(C.faqs).doc(String(req.params.id));
+  const old = (await ref.get()).data() as FaqDoc | undefined;
+  if (!old) throw new HttpError(404, 'Not found.');
+  await ref.delete();
+  await auditReq(req, { action: 'faq.removed', objectType: 'faq', objectId: ref.id, details: { question: old.question } });
+  res.json({ ok: true });
+}));
 
 /* ---------- Work types ---------- */
 

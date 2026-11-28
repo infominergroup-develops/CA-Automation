@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { gsap } from 'gsap';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard, Building2, ListChecks, ClipboardCheck, Timer, Users, History, ShieldCheck, LogOut, KeyRound, Square, Menu, X, FileText, Lock, BarChart3, RefreshCcw, Tags, CalendarClock,
+  LayoutDashboard, Building2, ListChecks, ClipboardCheck, Timer, Users, History, ShieldCheck, LogOut, KeyRound, Square, Menu, X, FileText, Lock, BarChart3, RefreshCcw, Tags, CalendarClock, CircleHelp,
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '../api';
@@ -26,6 +26,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/reports', label: 'Reports', icon: BarChart3, roles: ['client'] },
       { to: '/requests', label: 'Requests & status', icon: FileText, roles: ['client'] },
       { to: '/time', label: 'Time', icon: Timer, roles: ['director', 'manager', 'employee'] },
+      { to: '/faq', label: 'Help & FAQ', icon: CircleHelp, roles: ['director', 'manager', 'employee'] },
     ],
   },
   {

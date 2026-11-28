@@ -14,6 +14,7 @@ import { Review } from './pages/Review';
 import { TallySync } from './pages/Tally';
 import { TaskDetail, Tasks } from './pages/Tasks';
 import { Schedules } from './pages/Schedules';
+import { FaqPage } from './pages/Faq';
 import { Team } from './pages/Team';
 import { Time } from './pages/Time';
 import { ClientMaster } from './pages/Master';
@@ -50,6 +51,7 @@ export function App() {
         <Route path="/schedules" element={only(['director', 'manager', 'employee'], <Schedules />)} />
         <Route path="/requests" element={only(['client'], <ClientRequests />)} />
         <Route path="/review" element={only(['director', 'manager'], <Review />)} />
+        <Route path="/faq" element={only(['director', 'manager', 'employee'], <FaqPage />)} />
         <Route path="/time" element={only(['director', 'manager', 'employee'], <Time />)} />
         <Route path="/team" element={only(['director', 'manager'], <Team />)} />
         <Route path="/reports" element={only(['client'], <ClientReports />)} />

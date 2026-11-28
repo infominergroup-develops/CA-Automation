@@ -368,6 +368,23 @@ try {
   await retail.post('/api/privacy/consent', { purposes: ['service'], version: (await retail.get('/api/privacy/notice')).data.version });
   check('...and sees only their own client', ((await retail.get('/api/companies')).data as any[]).map((c) => c.legal_name).join() === 'Mehta Retail LLP');
   check('a taken username is refused', (await dir.post(`/api/clients/${shared.data.groupId}/users`, { name: 'Ravi 2', mobile: '9876543210', email: 'ravi@mehta.test', password: 'retail pass 2026', username: 'ravi.retail' })).status === 409);
+  // --- Help & FAQ: only directors post; all staff read; clients never see it
+  const faqQ = { topic: 'GST', question: 'How do I file a nil GSTR-3B?', answer: 'Log in to the GST portal.\nChoose Returns > GSTR-3B.' };
+  check('a manager cannot post an FAQ', (await mgr.post('/api/faqs', faqQ)).status === 403);
+  check('an employee cannot post an FAQ', (await emp2.post('/api/faqs', faqQ)).status === 403);
+  check('a too-short question is refused', (await dir.post('/api/faqs', { ...faqQ, question: 'GST' })).status === 400);
+  const faq = await dir.post('/api/faqs', faqQ);
+  check('a director posts an FAQ', faq.status === 201 && faq.data.answer === faqQ.answer, faq.data);
+  const faqList = (await emp2.get('/api/faqs')).data as any[];
+  check('an employee reads it, line breaks kept', faqList.length === 1 && faqList[0].answer.includes('\n'), faqList);
+  check('a client cannot read the FAQ', (await cli.get('/api/faqs')).status === 403);
+  check('an employee cannot change it', (await emp2.put(`/api/faqs/${faq.data.id}`, { ...faqQ, answer: 'x y' })).status === 403);
+  check('a director edits it', (await dir.put(`/api/faqs/${faq.data.id}`, { ...faqQ, topic: 'GST returns' })).status === 200
+    && ((await mgr.get('/api/faqs')).data as any[])[0].topic === 'GST returns');
+  check('an employee cannot remove it', (await emp2.del(`/api/faqs/${faq.data.id}`)).status === 403);
+  check('a director removes it', (await dir.del(`/api/faqs/${faq.data.id}`)).status === 200 && !((await emp2.get('/api/faqs')).data as any[]).length);
+  check('editing a removed FAQ is 404', (await dir.put(`/api/faqs/${faq.data.id}`, faqQ)).status === 404);
+
   // --- Task names: directors and managers keep the list
   check('an employee cannot add a task name', (await emp2.post('/api/task-names', { name: 'GSTR-1 filing' })).status === 403);
   const gstr1 = await mgr.post('/api/task-names', { name: 'GSTR-1 filing' });

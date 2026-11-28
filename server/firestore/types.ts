@@ -27,6 +27,7 @@ export const C = {
   scheduleTakes: 'schedule_takes',
   taskNames: 'task_names',
   deletedCompanies: 'deleted_companies',
+  faqs: 'faqs',
 } as const;
 
 export type Role = 'director' | 'manager' | 'employee' | 'client';
@@ -37,6 +38,8 @@ export interface ClientGroupDoc { id: string; name: string; created_at: string; 
 export interface WorkTypeDoc { id: string; name: string; sort: number }
 /** Names of recurring work (GSTR-1, TDS return, ...) picked from a list when scheduling or adding one's own task. */
 export interface TaskNameDoc { id: string; name: string }
+/** A help answer for staff who are stuck, posted by a director. Plain text; `topic` groups them (may be empty). */
+export interface FaqDoc { id: string; topic: string; question: string; answer: string; created_by: string; created_at: string; updated_by: string; updated_at: string }
 /** Staff titles (Senior Accountant, Article Assistant, ...), set by the director. A label only: rights come from the role. */
 export interface DesignationDoc { id: string; name: string; created_at: string }
 
