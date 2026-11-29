@@ -6,6 +6,7 @@ import { HttpError, auditReq, h, parse, requireRole } from '../firestore/http.ts
 import { FieldValue, newId, now, query } from '../firestore/store.ts';
 import { C, type ClientGroupDoc, type ClientSetDoc, type CompanyDoc, type DesignationDoc, type TaskNameDoc, type UserDoc, type WorkTypeDoc } from '../firestore/types.ts';
 import { CLIENT_NEVER, RIGHTS, ROLE_RIGHTS, rightsOf } from '../firestore/rights.ts';
+import { groupsOf } from '../firestore/users.ts';
 
 /** The client master: work types per client, named client groups given to staff, and clients ticked per employee. */
 export const masterRouter = Router();
@@ -215,7 +216,7 @@ masterRouter.get('/rights', director, h(async (_req, res) => {
   const group = new Map(groups.map((g) => [g.id, g.name]));
   res.json(users.sort((a, b) => a.name.localeCompare(b.name)).map((u) => ({
     id: u.id, name: u.name, role: u.role, status: u.status, email: u.email, username: u.username ?? null,
-    group_name: u.client_group_id ? group.get(u.client_group_id) ?? '' : null,
+    group_name: u.role === 'client' ? groupsOf(u).map((g) => group.get(g) ?? '').filter(Boolean).join(', ') : null,
     rights: rightsOf(u), custom: u.role !== 'director' && !!u.rights,
   })));
 }));

@@ -1,4 +1,5 @@
 import { db } from './client.ts';
+import { groupsOf } from './users.ts';
 import { create, getById, newId, now, query } from './store.ts';
 import { getSetting } from './settings.ts';
 import { listConsents } from './consents.ts';
@@ -66,8 +67,8 @@ export async function updateBreach(id: string, patch: { status?: BreachDoc['stat
 export async function exportMyData(userId: string): Promise<Record<string, unknown>> {
   const u = await getById<UserDoc>(C.users, userId);
   const { password_hash, ...profile } = u ?? ({} as UserDoc);
-  const companies = u?.role === 'client' && u.client_group_id
-    ? (await query<{ legal_name: string; pan: string | null; gstin: string | null }>(C.companies, { where: [['group_id', '==', u.client_group_id]] }))
+  const companies = u?.role === 'client'
+    ? (await Promise.all(groupsOf(u).map((g) => query<{ legal_name: string; pan: string | null; gstin: string | null }>(C.companies, { where: [['group_id', '==', g]] })))).flat()
       .map(({ legal_name, pan, gstin }) => ({ legal_name, pan, gstin }))
     : [];
   const uploads = (await query<{ original_name: string; fy: string; month: number | null; size: number; sha256: string; created_at: string }>(

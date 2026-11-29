@@ -15,6 +15,9 @@ import { addMonths, runOn, todayIst } from '../server/firestore/schedules.ts';
 import { ensureSettingDefaults } from '../server/firestore/settings.ts';
 import { acceptStaffUploads, ensureCategories, getDocumentMeta } from '../server/firestore/documents.ts';
 import { tidyNames } from '../server/firestore/names.ts';
+import { toSessionUser } from '../server/firestore/http.ts';
+import { companyScope } from '../server/firestore/authz.ts';
+import { getUserById } from '../server/firestore/users.ts';
 
 if (process.env.OTP_PROVIDER !== 'off') throw new Error('Run with OTP_PROVIDER=off');
 let pass = 0, fail = 0;
@@ -417,7 +420,7 @@ try {
   // --- Scheduled tasks: directors and managers set them; the whole team sees them while on; anyone may take one
   const day = (n: number) => new Date(Date.parse(todayIst()) + n * 864e5).toISOString().slice(0, 10); // n days from today in India
   check('dates: the 31st becomes the end of a short month', addMonths('2026-01-31', 1) === '2026-02-28' && addMonths('2024-01-31', 1) === '2024-02-29');
-  check('dates: the run covering a day, or the next one', JSON.stringify(runOn({ start: '2026-01-01', end: '2026-01-10', repeat: 'monthly' }, '2026-03-05')) === '{"start":"2026-03-01","end":"2026-03-10"}'
+  check('dates: the run covering a day, or the next one', JSON.stringify(runOn({ start: '2026-01-01', end: '2026-01-10', repeat: 'monthly' }, '2026-03-05')) === '{"start":"2026-03-01","end":"2026-03-10","due":null}'
     && runOn({ start: '2026-01-01', end: '2026-01-10', repeat: 'monthly' }, '2026-03-15').start === '2026-04-01'
     && runOn({ start: '2025-07-01', end: '2025-07-31', repeat: 'yearly' }, '2026-08-01').start === '2027-07-01');
   check('employee cannot schedule', (await emp2.post('/api/schedules', { company_id: companyId, start: day(-1), end: day(2), task_name_id: T, repeat: 'monthly' })).status === 403);
@@ -555,6 +558,61 @@ try {
   check('names saved before are tidied once at start', (await tidyNames()) >= 1 && (await sharma())?.legal_name === 'BK Sharma Traders Pvt Ltd' && (await tidyNames()) === 0);
 
   check('scheduling and taking are audited', ((await dir.get('/api/audit?action=schedule.')).data as any[]).map((a) => a.action).sort().join() === 'schedule.created,schedule.created,schedule.created,schedule.created,schedule.created,schedule.ended,schedule.ended,schedule.taken,schedule.taken,schedule.taken', (await dir.get('/api/audit?action=schedule.')).data.map((a: any) => a.action));
+
+  // --- Schedules: quarterly, a due date, and a whole client group (one schedule per company)
+  const SG = caps.data.groupId;
+  const second = await dir.post(`/api/clients/${SG}/companies`, { legal_name: 'sharma exports', constitution: 'Proprietorship' });
+  check('a second company joins the group', second.status === 201);
+  const quarter = await dir.post('/api/schedules', { company_id: caps.data.companyId, task_name_id: T, start: day(-1), end: day(5), due: day(10), repeat: 'quarterly' });
+  const qRow = ((await dir.get('/api/schedules')).data as any[]).find((r) => r.id === quarter.data.id);
+  check('a quarterly schedule with a due date', quarter.status === 201 && qRow?.repeat === 'quarterly' && qRow?.due === day(10), qRow);
+  check('...the next quarter keeps the same days', runOn({ start: day(-1), end: day(5), due: day(10), repeat: 'quarterly' }, day(6)).due === addMonths(day(10), 3));
+  check('a quarter is under three months', (await dir.post('/api/schedules', { company_id: caps.data.companyId, task_name_id: T, start: day(0), end: addMonths(day(0), 3), repeat: 'quarterly' })).status === 400);
+  check('a due date before the start is refused', (await dir.post('/api/schedules', { company_id: caps.data.companyId, task_name_id: T, start: day(2), end: day(5), due: day(1), repeat: 'monthly' })).status === 400);
+  check('a client or a group, not both', (await dir.post('/api/schedules', { company_id: caps.data.companyId, group_id: SG, task_name_id: T, start: day(0), end: day(2), repeat: 'monthly' })).status === 400);
+  check('no GST state for a whole group', (await dir.post('/api/schedules', { group_id: SG, gstin: '27AAJCC5253D1ZM', task_name_id: T, start: day(0), end: day(2), repeat: 'monthly' })).status === 400);
+  const forGroup = await dir.post('/api/schedules', { group_id: SG, task_name_id: T, start: day(0), end: day(2), due: day(3), repeat: 'yearly' });
+  const groupRows = ((await dir.get('/api/schedules')).data as any[]).filter((r) => forGroup.data.ids?.includes(r.id));
+  check('a group schedule makes one per company, each taken on its own', forGroup.status === 201 && groupRows.map((r) => r.company).sort().join() === 'BK Sharma Traders Pvt Ltd,Sharma Exports', groupRows);
+
+  // --- Tasks for a whole group, with how often they come back and their period
+  const groupTask = await dir.post('/api/tasks', { group_id: SG, type: 'GST return', title: 'GSTR-3B', frequency: 'monthly', period: 'October 2026', assignee_id: emp2Id, reviewer_id: mgrId });
+  const groupMade = ((await dir.get('/api/tasks')).data as any[]).filter((t) => groupTask.data.ids?.includes(t.id));
+  check('a group task makes one task per company', groupTask.status === 201 && groupMade.length === 2 && groupMade.every((t) => t.frequency === 'monthly' && t.period === 'October 2026' && t.assignee_id === emp2Id), groupMade);
+  check('a task needs a client or a group', (await dir.post('/api/tasks', { type: 'GST return', title: 'GSTR-3B', assignee_id: emp2Id })).status === 400);
+  check('an unknown frequency is refused', (await dir.post('/api/tasks', { company_id: caps.data.companyId, type: 'GST return', title: 'GSTR-3B', frequency: 'weekly', assignee_id: emp2Id })).status === 400);
+
+  // --- Director's dashboard: everyone's open work, person by person
+  const byPerson = (await dir.get('/api/dashboard')).data.byPerson as any[];
+  const vivekWork = byPerson.find((p) => p.id === emp2Id);
+  check('the director sees each person\'s open work', vivekWork?.tasks.filter((t: any) => t.title === 'GSTR-3B').length === 2 && byPerson.every((p) => p.role !== 'client'), vivekWork);
+  check('...others do not', !((await mgr.get('/api/dashboard')).data.byPerson as any[]).length);
+
+  // --- Logins: corrected by the director (client logins also by their manager); usernames stay unique
+  const dirUsername = ((await dir.get('/api/users')).data as any[]).find((x) => x.role === 'director').username;
+  check('a username already used is refused', (await dir.patch(`/api/users/${emp2Id}`, { username: dirUsername })).status === 409);
+  check('a manager cannot edit staff', (await mgr.patch(`/api/users/${empId}`, { name: 'Some One' })).status === 404);
+  const oldUsername = ((await dir.get('/api/users')).data as any[]).find((x) => x.id === emp2Id).username;
+  const edited = await dir.patch(`/api/users/${emp2Id}`, { name: 'vivek KUMAR', username: 'vivek.k', email: 'vivek@new.test' });
+  const vk = ((await dir.get('/api/users')).data as any[]).find((x) => x.id === emp2Id);
+  check('the director corrects name, username and email', edited.status === 200 && vk.name === 'Vivek Kumar' && vk.username === 'vivek.k' && vk.email === 'vivek@new.test', vk);
+  check('...a new username signs them out', (await emp2.get('/api/tasks')).status === 401);
+  check('...and the old username is free again', (await dir.patch(`/api/users/${empId}`, { username: oldUsername })).status === 200);
+  check('the change is audited', (await dir.get('/api/audit?action=user.details_changed')).data.length >= 1);
+
+  // --- One client login for several client groups
+  // What a client login may open, built the way each request builds it from the stored login.
+  const ravisClients = async () => (await companyScope(toSessionUser((await getUserById(userId))!)))!;
+  check('the login starts without the other group', !(await ravisClients()).includes(caps.data.companyId));
+  check('a login cannot be given its own group', (await dir.put(`/api/clients/${created.data.groupId}/users/${userId}/access`, { on: true })).status === 400);
+  check('a director gives a client login another group', (await dir.put(`/api/clients/${SG}/users/${userId}/access`, { on: true })).status === 200);
+  check('...it now opens both groups\' companies', (await ravisClients()).includes(caps.data.companyId) && (await ravisClients()).includes(companyId));
+  check('...and is listed on that client as given access', ((await dir.get(`/api/companies/${caps.data.companyId}`)).data.contacts as any[]).some((p) => p.id === userId && p.linked));
+  check('...it can be taken away again, signing them out', (await dir.put(`/api/clients/${SG}/users/${userId}/access`, { on: false })).status === 200
+    && !(await ravisClients()).includes(caps.data.companyId) && !((await dir.get(`/api/companies/${caps.data.companyId}`)).data.contacts as any[]).length);
+  check('a director disables a client login', (await dir.patch(`/api/users/${userId}/status`, { status: 'disabled' })).status === 200
+    && ((await dir.get(`/api/companies/${companyId}`)).data.contacts as any[]).find((p) => p.id === userId)?.status === 'disabled');
+  check('...and enables it again', (await dir.patch(`/api/users/${userId}/status`, { status: 'active' })).status === 200);
 
   check('role and rights changes are audited', (await dir.get('/api/audit?action=user.role_changed')).data.length === 1 && (await dir.get('/api/audit?action=user.rights_set')).data.length >= 6);
 } catch (e) {

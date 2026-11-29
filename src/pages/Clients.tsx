@@ -13,6 +13,7 @@ import {
 } from '../components/ui';
 import { TaskForm, TaskTable, type TaskRow } from './Tasks';
 import { CONSTITUTIONS, constitutionOf, type Constitution } from '../constitution';
+import { EditLogin, GiveGroupAccess, useToggleLogin, type Login } from '../components/LoginTools';
 
 interface Company {
   id: string; legal_name: string; pan: string | null; gstin: string | null; tally_name: string | null; group_id: string;
@@ -218,7 +219,7 @@ function StaffCompany() {
   const u = useUser();
   const managerial = u.role === 'director' || u.role === 'manager';
   const [data, err, reload] = useLoad(() => managerial
-    ? api<{ company: Company; contacts: { id: string; name: string; mobile: string; email: string | null; status: string; username: string | null }[] }>(`/companies/${id}`)
+    ? api<{ company: Company; contacts: (Login & { linked?: boolean })[] }>(`/companies/${id}`)
     : api<Company[]>('/companies').then((cs) => ({ company: cs.find((c) => c.id === id)!, contacts: [] })), [id]);
   const [tasks, , reloadTasks] = useLoad(() => api<TaskRow[]>(`/tasks?company_id=${id}`), [id]);
   const [params, setParams] = useSearchParams();
@@ -228,12 +229,20 @@ function StaffCompany() {
   const [newTask, setNewTask] = useState(false);
   const [addContact, setAddContact] = useState(false);
   const [settingPassword, setSettingPassword] = useState<{ id: string; name: string } | null>(null);
+  const [editingLogin, setEditingLogin] = useState<Login | null>(null);
+  const [givingAccess, setGivingAccess] = useState(false);
   const [editingGst, setEditingGst] = useState(false);
   const clientPassword = useClientPassword();
   const c = data?.company;
   const nav = useNavigate();
   const confirm = useConfirm();
   const toast = useToast();
+  const toggleLogin = useToggleLogin(() => reload());
+  const removeAccess = async (p: Login) => {
+    if (!(await confirm({ title: `Remove ${p.name}'s access to this client group?`, body: 'They keep their own client group and login; they are signed out so the change takes effect at once.', confirmLabel: 'Remove access', danger: true }))) return;
+    try { await api(`/clients/${c!.group_id}/users/${p.id}/access`, { method: 'PUT', body: { on: false } }); toast('Access removed'); reload(); }
+    catch (e) { toast((e as Error).message, 'error'); }
+  };
   const canDecide = !!c && (u.role === 'director' || (u.role === 'manager' && c.manager_id === u.id));
   const decide = async (decision: 'approve' | 'reject') => {
     if (decision === 'reject' && !(await confirm({ title: `Turn down ${c!.legal_name}?`, body: 'The client is removed, with any login made for it.', confirmLabel: 'Turn down', danger: true }))) return;
@@ -295,13 +304,24 @@ function StaffCompany() {
       {hasTally && tab === 'reports' && <ReportsPanel companyId={c.id} />}
       {tab === 'tasks' && <Card padded={false}>{tasks && <TaskTable rows={tasks} onChanged={reloadTasks} />}</Card>}
       {tab === 'contacts' && (
-        <Card title="People who can sign in for this client" padded={false} actions={<Button variant="secondary" icon={UserPlus} onClick={() => setAddContact(true)}>Add login</Button>}>
+        <Card title="People who can sign in for this client" padded={false}
+          description="Logins marked “Given access” were made for another client group and can open this one too."
+          actions={<>
+            <Button variant="secondary" onClick={() => setGivingAccess(true)}>Give an existing login access</Button>
+            <Button variant="secondary" icon={UserPlus} onClick={() => setAddContact(true)}>Add login</Button>
+          </>}>
           {!data.contacts.length ? <EmptyState icon={Users} title="No logins yet">Their files are kept here, but nobody from this client can sign in. Add a login when you want to share the portal with them.</EmptyState> : (
-            <Table head={['Name', 'Username', 'Mobile', 'Email', 'Status', ...(clientPassword ? [''] : [])]}>
+            <Table head={['Name', 'Username', 'Mobile', 'Email', 'Status', '']}>
               {data.contacts.map((p) => (
                 <tr key={p.id}>
-                  <Td className="font-medium text-ink">{p.name}</Td><Td className="font-mono text-xs">{p.username ?? '—'}</Td><Td className="tabular-nums">{p.mobile}</Td><Td>{p.email ?? '—'}</Td><Td><StatusBadge status={p.status} /></Td>
-                  {clientPassword && <Td className="text-right"><Button size="sm" variant="secondary" onClick={() => setSettingPassword(p)}>Set password</Button></Td>}
+                  <Td className="font-medium text-ink">{p.name}{p.linked && <div><Badge tone="brand">Given access</Badge></div>}</Td><Td className="font-mono text-xs">{p.username ?? '—'}</Td><Td className="tabular-nums">{p.mobile}</Td><Td>{p.email ?? '—'}</Td><Td><StatusBadge status={p.status} /></Td>
+                  <Td className="text-right whitespace-nowrap">
+                    <Button size="sm" variant="ghost" onClick={() => setEditingLogin(p)}>Edit</Button>
+                    {clientPassword && <Button size="sm" variant="ghost" onClick={() => setSettingPassword(p)}>Set password</Button>}
+                    {p.linked
+                      ? <Button size="sm" variant="secondary" onClick={() => removeAccess(p)}>Remove access</Button>
+                      : <Button size="sm" variant={p.status === 'active' ? 'danger' : 'secondary'} onClick={() => toggleLogin(p)}>{p.status === 'active' ? 'Disable' : 'Enable'}</Button>}
+                  </Td>
                 </tr>
               ))}
             </Table>
@@ -312,6 +332,8 @@ function StaffCompany() {
       {editingGst && <GstEditor companyId={c.id} gstins={gstinsOf(c)} onClose={() => setEditingGst(false)} onDone={() => { setEditingGst(false); reload(); }} />}
       {addContact && <AddContact groupId={c.group_id} onClose={() => setAddContact(false)} onDone={() => { setAddContact(false); reload(); }} />}
       {settingPassword && <SetClientPassword contact={settingPassword} onClose={() => setSettingPassword(null)} />}
+      {editingLogin && <EditLogin login={editingLogin} onClose={() => setEditingLogin(null)} onDone={() => { setEditingLogin(null); reload(); }} />}
+      {givingAccess && <GiveGroupAccess groupId={c.group_id} already={data.contacts.map((p) => p.id)} onClose={() => setGivingAccess(false)} onDone={() => { setGivingAccess(false); reload(); }} />}
     </>
   );
 }

@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { CLIENT_STATUS, TASK_TYPES, zDate, zGstin, zId, zText } from '../shared.ts';
 import { checkGstin } from '../firestore/clients.ts';
-import { assertCompany, companyMap, companyScope, inScope, isTaskOwner, loadTask, userNames } from '../firestore/authz.ts';
+import { assertCompany, companyMap, companyScope, groupCompanies, inScope, isTaskOwner, loadTask, userNames } from '../firestore/authz.ts';
 import { listCategories } from '../firestore/documents.ts';
 import { HttpError, auditReq, h, parse, requireAuth, requireRole } from '../firestore/http.ts';
 import { getById, query } from '../firestore/store.ts';
@@ -13,7 +13,7 @@ import {
 import { taskSeconds, workedSeconds } from '../firestore/time.ts';
 import { taskName } from './master.ts';
 import { getUserById } from '../firestore/users.ts';
-import { C, type AccessGrantDoc, type TaskDoc, type TaskStatus, type TimeEntryDoc } from '../firestore/types.ts';
+import { C, FREQUENCIES, type AccessGrantDoc, type TaskDoc, type TaskStatus, type TimeEntryDoc } from '../firestore/types.ts';
 
 export const tasksRouter = Router();
 
@@ -84,7 +84,7 @@ tasksRouter.get('/tasks', requireAuth, h(async (req, res) => {
   for (const e of entries) if (e.task_id) logged.set(e.task_id, (logged.get(e.task_id) ?? 0) + workedSeconds(e));
   res.json(rows.map((t) => ({
     id: t.id, company_id: t.company_id, company: companies.get(t.company_id)?.legal_name, type: t.type, title: t.title,
-    period: t.period, status: t.status, priority: t.priority, due_date: t.due_date, statutory_due: t.statutory_due, gstin: t.gstin ?? null,
+    period: t.period, frequency: t.frequency ?? null, status: t.status, priority: t.priority, due_date: t.due_date, statutory_due: t.statutory_due, gstin: t.gstin ?? null,
     rework_count: t.rework_count, estimate_hours: t.estimate_hours, updated_at: t.updated_at, client_note: t.client_note,
     created_at: t.created_at, assignee: t.assignee_id ? users.get(t.assignee_id)?.name ?? null : null,
     reviewer: t.reviewer_id ? users.get(t.reviewer_id)?.name ?? null : null, assignee_id: t.assignee_id, reviewer_id: t.reviewer_id,
@@ -133,6 +133,7 @@ async function checkCategories(ids: string[]) {
 
 const taskFields = z.object({
   company_id: zId,
+  frequency: z.enum(FREQUENCIES).optional(),
   gstin: zGstin.optional(), // which state's registration, for a client with several
   type: z.enum(TASK_TYPES),
   title: zText(200).min(3),
@@ -147,21 +148,30 @@ const taskFields = z.object({
   grant_category_ids: zCategoryIds.optional(),
 });
 
+/** Creates a task for one client, or for every client of a client group: then each company gets its own task. */
 tasksRouter.post('/tasks', requireRole('director', 'manager'), h(async (req, res) => {
-  const b = parse(taskFields, req.body);
-  checkGstin(await assertCompany(req.user!, b.company_id), b.gstin);
+  const b = parse(taskFields.extend({ company_id: zId.optional(), group_id: zId.optional() }), req.body);
+  if (!b.company_id === !b.group_id) throw new HttpError(400, 'Choose a client or a client group.');
+  if (b.group_id && b.gstin) throw new HttpError(400, 'A GST state can be chosen only for a single client.');
+  const companies = b.group_id ? await groupCompanies(req.user!, b.group_id) : [await assertCompany(req.user!, b.company_id!)];
+  if (b.company_id) checkGstin(companies[0], b.gstin);
   const reviewerId = b.reviewer_id ?? req.user!.id;
   await checkAssignee(b.assignee_id, reviewerId);
   if (b.grant_category_ids?.length) await checkCategories(b.grant_category_ids);
-  const taskId = await createTask({ ...b, reviewer_id: reviewerId, created_by: req.user!.id });
-  if (b.grant_category_ids?.length) {
-    const grantId = await requestAccess(taskId, b.assignee_id, b.company_id, b.grant_category_ids, 'Granted when the task was created');
-    await decideAccess(grantId, req.user!.id, 'grant');
-    await auditReq(req, { action: 'access.granted', objectType: 'access_grant', objectId: grantId, companyId: b.company_id,
-      details: { taskId, employeeId: b.assignee_id, categoryIds: b.grant_category_ids } });
+  const { group_id: groupId, ...fields } = b;
+  const ids: string[] = [];
+  for (const c of companies) {
+    const taskId = await createTask({ ...fields, company_id: c.id, reviewer_id: reviewerId, created_by: req.user!.id });
+    if (b.grant_category_ids?.length) {
+      const grantId = await requestAccess(taskId, b.assignee_id, c.id, b.grant_category_ids, 'Granted when the task was created');
+      await decideAccess(grantId, req.user!.id, 'grant');
+      await auditReq(req, { action: 'access.granted', objectType: 'access_grant', objectId: grantId, companyId: c.id,
+        details: { taskId, employeeId: b.assignee_id, categoryIds: b.grant_category_ids } });
+    }
+    await auditReq(req, { action: 'task.created', objectType: 'task', objectId: taskId, companyId: c.id, details: { assignee: b.assignee_id, ...(groupId && { group_id: groupId }) } });
+    ids.push(taskId);
   }
-  await auditReq(req, { action: 'task.created', objectType: 'task', objectId: taskId, companyId: b.company_id, details: { assignee: b.assignee_id } });
-  res.status(201).json({ id: taskId });
+  res.status(201).json({ id: ids[0], ids });
 }));
 
 /**
@@ -200,7 +210,7 @@ tasksRouter.post('/tasks/:id/assign', requireRole('director', 'manager'), h(asyn
   const reviewerId = b.reviewer_id ?? req.user!.id;
   await checkAssignee(b.assignee_id, reviewerId);
   await transition(req, t, 'assigned', () => assignTask(t.id, req.user!.id, {
-    type: b.type, title: b.title, period: b.period ?? null, instructions: b.instructions ?? null,
+    type: b.type, title: b.title, period: b.period ?? null, frequency: b.frequency ?? null, instructions: b.instructions ?? null,
     assignee_id: b.assignee_id, reviewer_id: reviewerId, due_date: b.due_date ?? null,
     statutory_due: b.statutory_due ?? null, priority: b.priority, estimate_hours: b.estimate_hours ?? null,
   }));

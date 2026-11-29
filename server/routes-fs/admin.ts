@@ -14,7 +14,8 @@ import { getById, newId, now, query } from '../firestore/store.ts';
 import { FolderExistsError, addCategory, listCategories, segment, type DocumentDoc } from '../firestore/documents.ts';
 import { checkPassword } from '../firestore/firebase-auth.ts';
 import {
-  UniquenessError, ackMonitoringNotice, createClientLogin, createStaffLogin, getUserById, setUserStatus, updatePassword,
+  UniquenessError, ackMonitoringNotice, createClientLogin, createStaffLogin, getUserById, groupsOf, loginsOfGroup, setExtraGroup, setUserStatus,
+  updateLoginDetails, updatePassword,
 } from '../firestore/users.ts';
 import { C, CONSTITUTIONS, type AccessGrantDoc, type ClientGroupDoc, type CompanyDoc, type DesignationDoc, type TaskDoc, type UserDoc } from '../firestore/types.ts';
 import { OPEN_STATUSES } from '../firestore/tasks.ts';
@@ -63,11 +64,25 @@ adminRouter.post('/users', requireRole('director', 'manager'), h(async (req, res
   res.status(201).json({ id: userId, username });
 }));
 
-adminRouter.patch('/users/:id/status', requireRole('director'), h(async (req, res) => {
-  const { status } = parse(z.object({ status: z.enum(['active', 'disabled']) }), req.body);
-  const target = await getUserById(String(req.params.id));
+/**
+ * The login someone may manage: directors any (staff or client); managers only client logins of their clients.
+ * 404 otherwise, so a login out of reach looks the same as one that does not exist.
+ */
+async function manageableLogin(u: SessionUser, id: string): Promise<UserDoc> {
+  const target = await getUserById(id);
   if (!target) throw new HttpError(404, 'Not found.');
+  if (u.role === 'director') return target;
+  if (target.role !== 'client') throw new HttpError(404, 'Not found.');
+  for (const g of groupsOf(target)) if (await assertGroupInScope(u, g).then(() => true, () => false)) return target;
+  throw new HttpError(404, 'Not found.');
+}
+
+/** Turns a login off or on: staff by a director; client logins by a director or the client's manager. */
+adminRouter.patch('/users/:id/status', requireRole('director', 'manager'), h(async (req, res) => {
+  const { status } = parse(z.object({ status: z.enum(['active', 'disabled']) }), req.body);
+  const target = await manageableLogin(req.user!, String(req.params.id));
   if (target.id === req.user!.id) throw new HttpError(400, 'You cannot disable your own account.');
+  if (status === 'active' && target.awaiting_approval) throw new HttpError(400, 'This login opens when its client is approved.');
   await setUserStatus(target.id, status);
   if (status === 'disabled') {
     await endAllSessions(target.id);
@@ -77,6 +92,47 @@ adminRouter.patch('/users/:id/status', requireRole('director'), h(async (req, re
       .map((g) => db.collection(C.accessGrants).doc(g.id).update({ status: 'revoked', decided_at: now() })));
   }
   await auditReq(req, { action: `user.${status === 'active' ? 'enabled' : 'disabled'}`, objectType: 'user', objectId: target.id });
+  res.json({ ok: true });
+}));
+
+/**
+ * Corrects a login's name, contact email, mobile or username: staff by a director; client logins by a director or the
+ * client's manager. The person is signed out when their username changes, so they sign in again with the new one.
+ */
+adminRouter.patch('/users/:id', requireRole('director', 'manager'), h(async (req, res) => {
+  const b = parse(z.object({ name: zName(120).pipe(z.string().min(2)).optional(), email: zEmail.optional(), mobile: zMobile.optional(), username: zUsername.optional() }), req.body);
+  const target = await manageableLogin(req.user!, String(req.params.id));
+  await updateLoginDetails(target, b).catch((e) => duplicate(e, 'This username is taken. Choose another.'));
+  const renamed = !!b.username && b.username !== target.username;
+  if (renamed && target.id !== req.user!.id) await endAllSessions(target.id);
+  const before = { name: target.name, email: target.email, mobile: target.mobile, username: target.username ?? null };
+  await auditReq(req, { action: 'user.details_changed', objectType: 'user', objectId: target.id,
+    details: { before: Object.fromEntries(Object.keys(b).map((k) => [k, before[k as keyof typeof before]])), after: b } });
+  res.json({ ok: true });
+}));
+
+/** Client logins, to give one of them another client group (directors and managers). */
+adminRouter.get('/client-logins', requireRole('director', 'manager'), h(async (req, res) => {
+  const [users, groups] = await Promise.all([query<UserDoc>(C.users, { where: [['role', '==', 'client']] }), query<ClientGroupDoc>(C.clientGroups)]);
+  const name = new Map(groups.map((g) => [g.id, g.name]));
+  const scope = await companyScope(req.user!);
+  const mine = scope ? new Set((await query<CompanyDoc>(C.companies)).filter((c) => scope.includes(c.id)).map((c) => c.group_id)) : null;
+  res.json(users.filter((u) => !mine || groupsOf(u).some((g) => mine.has(g))).sort((a, b) => a.name.localeCompare(b.name))
+    .map((u) => ({ id: u.id, name: u.name, username: u.username ?? null, email: u.email, status: u.status, groups: groupsOf(u).map((g) => name.get(g) ?? '') })));
+}));
+
+/** Lets an existing client login also open this client group, or takes that away (never its own group). */
+adminRouter.put('/clients/:groupId/users/:userId/access', requireRole('director', 'manager'), h(async (req, res) => {
+  const { on } = parse(z.object({ on: z.boolean() }), req.body);
+  const group = await getById<ClientGroupDoc>(C.clientGroups, String(req.params.groupId));
+  if (!group) throw new HttpError(404, 'Not found.');
+  await assertGroupInScope(req.user!, group.id);
+  const target = await manageableLogin(req.user!, String(req.params.userId));
+  if (target.role !== 'client') throw new HttpError(400, 'Only client logins can be given a client group.');
+  if (target.client_group_id === group.id) throw new HttpError(400, on ? 'This login already belongs to this client group.' : 'A login cannot lose its own client group. Disable it instead.');
+  await setExtraGroup(target.id, group.id, on);
+  if (!on) await endAllSessions(target.id); // takes effect at once
+  await auditReq(req, { action: on ? 'user.group_given' : 'user.group_removed', objectType: 'user', objectId: target.id, details: { group_id: group.id, group: group.name } });
   res.json({ ok: true });
 }));
 
@@ -238,9 +294,8 @@ adminRouter.post('/clients/:groupId/users', requireRole('director', 'manager'), 
 /** Sets or resets a client's sign-in password (clients use one while OTP is off). Signs them out everywhere. */
 adminRouter.post('/users/:id/password', requireRole('director', 'manager'), h(async (req, res) => {
   const { password } = parse(z.object({ password: z.string().max(200) }), req.body);
-  const target = await getUserById(String(req.params.id));
-  if (!target || target.role !== 'client' || !target.client_group_id) throw new HttpError(404, 'Not found.');
-  await assertGroupInScope(req.user!, target.client_group_id);
+  const target = await manageableLogin(req.user!, String(req.params.id));
+  if (target.role !== 'client') throw new HttpError(404, 'Not found.');
   const problem = passwordProblem(password);
   if (problem) throw new HttpError(400, problem);
   await updatePassword(target.id, password);
@@ -324,11 +379,11 @@ adminRouter.get('/companies/:id', requireRole('director', 'manager'), h(async (r
   const [group, manager, contacts] = await Promise.all([
     getById<ClientGroupDoc>(C.clientGroups, c.group_id),
     c.manager_id ? getUserById(c.manager_id) : undefined,
-    query<UserDoc>(C.users, { where: [['client_group_id', '==', c.group_id]] }),
+    loginsOfGroup(c.group_id),
   ]);
   res.json({
     company: { ...c, gstins: gstinsOf(c), group_name: group?.name ?? '', manager_name: manager?.name ?? null },
-    contacts: contacts.sort((a, b) => a.name.localeCompare(b.name)).map(({ id, name, mobile, email, status, username }) => ({ id, name, mobile, email, status, username: username ?? null })),
+    contacts: contacts.sort((a, b) => a.name.localeCompare(b.name)).map(({ id, name, mobile, email, status, username, linked }) => ({ id, name, mobile, email, status, username: username ?? null, linked })),
   });
 }));
 

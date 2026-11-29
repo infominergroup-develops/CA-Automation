@@ -4,7 +4,7 @@ import { endAllSessions } from './sessions.ts';
 import { now, query } from './store.ts';
 import { TaskConflictError, cancelTask } from './tasks.ts';
 import { C, type CompanyDoc, type TaskDoc, type UserDoc } from './types.ts';
-import { setUserStatus } from './users.ts';
+import { groupsOf, loginsOfGroup, setExtraGroup, setUserStatus } from './users.ts';
 import type { ScheduleDoc } from './schedules.ts';
 import { HttpError } from './http.ts';
 
@@ -36,10 +36,15 @@ export async function archiveCompany(c: CompanyDoc, by: string, reason: 'deleted
   await batch.commit();
 
   if ((await query<CompanyDoc>(C.companies, { where: [['group_id', '==', c.group_id]], limit: 1 })).length) return;
-  const logins = await query<UserDoc>(C.users, { where: [['client_group_id', '==', c.group_id]] });
-  for (const u of logins.filter((x) => x.status === 'active')) {
-    await setUserStatus(u.id, 'disabled');
-    await endAllSessions(u.id);
+  // The group is empty now: logins given it lose it; a login with no client left in any of its groups is turned off.
+  for (const u of await loginsOfGroup(c.group_id)) {
+    if (u.linked) await setExtraGroup(u.id, c.group_id, false);
+    const others = groupsOf(u).filter((g) => g !== c.group_id);
+    const stillHas = (await Promise.all(others.map((g) => query<CompanyDoc>(C.companies, { where: [['group_id', '==', g]], limit: 1 })))).some((r) => r.length);
+    if (u.status === 'active' && !stillHas) {
+      await setUserStatus(u.id, 'disabled');
+      await endAllSessions(u.id);
+    }
   }
 }
 

@@ -5,7 +5,7 @@ import { h } from '../firestore/http.ts';
 import { scheduleRows } from './schedules.ts';
 import { query } from '../firestore/store.ts';
 import { OPEN_STATUSES } from '../firestore/tasks.ts';
-import { C, type AccessGrantDoc, type DpdpRequestDoc, type TaskDoc } from '../firestore/types.ts';
+import { C, type AccessGrantDoc, type DpdpRequestDoc, type TaskDoc, type UserDoc } from '../firestore/types.ts';
 
 export const dashboardRouter = Router();
 
@@ -32,7 +32,7 @@ dashboardRouter.get('/dashboard', h(async (req, res) => {
   }
 
   const staff = u.role !== 'employee';
-  const [open, assigned, grants, pendingDocs, privacy, companies, schedules] = await Promise.all([
+  const [open, assigned, grants, pendingDocs, privacy, companies, schedules, people] = await Promise.all([
     query<TaskDoc>(C.tasks, { where: [['status', 'in', OPEN_STATUSES]] }),
     query<TaskDoc>(C.tasks, { where: [['assignee_id', '==', u.id]] }),
     staff ? query<AccessGrantDoc>(C.accessGrants, { where: [['status', '==', 'requested']] }) : [],
@@ -40,6 +40,7 @@ dashboardRouter.get('/dashboard', h(async (req, res) => {
     u.role === 'director' ? query<DpdpRequestDoc>(C.dpdpRequests, { where: [['status', 'in', ['open', 'in_progress']]] }) : [],
     companyMap(),
     scheduleRows(),
+    u.role === 'director' ? query<UserDoc>(C.users, { where: [['status', '==', 'active']] }) : [],
   ]);
   const byId = new Map(open.map((t) => [t.id, t]));
   // Overdue and upcoming: an employee sees their own tasks, others the companies in their scope.
@@ -59,6 +60,13 @@ dashboardRouter.get('/dashboard', h(async (req, res) => {
     overdue: working.filter((t) => t.due_date && t.due_date < today).length,
     privacyOpen: privacy.length,
     scheduledNow: schedules.filter((s) => s.live && !s.taken).length, // on now and nobody has taken it: the whole team is told
+    // Directors: everyone's work in hand, person by person (people with nothing open are listed too).
+    byPerson: people.filter((p) => p.role !== 'client').sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({
+      id: p.id, name: p.name, role: p.role,
+      tasks: open.filter((t) => t.assignee_id === p.id && t.status !== 'requested' && companies.has(t.company_id))
+        .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'))
+        .map((t) => ({ id: t.id, title: t.title, status: t.status, due_date: t.due_date, period: t.period, company: companies.get(t.company_id)?.legal_name ?? '' })),
+    })),
     upcoming: working.filter((t) => t.due_date).sort((a, b) => a.due_date!.localeCompare(b.due_date!)).slice(0, 8)
       .map((t) => ({ id: t.id, title: t.title, status: t.status, due_date: t.due_date, company: companies.get(t.company_id)?.legal_name })),
   });

@@ -1,7 +1,7 @@
 import { config } from '../config.ts';
 import { db } from './client.ts';
 import { createAccount, deleteAccount, setAccountDisabled, setAccountPassword } from './firebase-auth.ts';
-import { checkUnique, claimUnique, getById, newId, now, query, queryOne, UniquenessError } from './store.ts';
+import { FieldValue, checkUnique, claimUnique, getById, newId, now, query, queryOne, releaseUnique, UniquenessError } from './store.ts';
 import { C, type Role, type UserDoc } from './types.ts';
 
 /** Normalises an Indian mobile to its 10 digits (drops +91 / leading 0). */
@@ -94,6 +94,44 @@ export const createStaffLogin = (s: NewStaff) => createUser({ ...s, client_group
 type NewClientLogin = { name: string; email: string; mobile: string; clientGroupId: string; createdBy?: string; password?: string; username?: string };
 export const createClientLogin = ({ clientGroupId, ...c }: NewClientLogin) => createUser({ ...c, role: 'client', client_group_id: clientGroupId });
 export const createClientUser = async (c: NewClientLogin) => (await createClientLogin(c)).id;
+
+/** Every client group a client login may open: its own, then any it was also given. */
+export const groupsOf = (u: Pick<UserDoc, 'client_group_id' | 'extra_group_ids'>): string[] =>
+  [...new Set([u.client_group_id, ...(u.extra_group_ids ?? [])].filter((g): g is string => !!g))];
+
+/** Client logins that can open this group: made under it, or given it later. */
+export async function loginsOfGroup(groupId: string): Promise<(UserDoc & { linked: boolean })[]> {
+  const [own, given] = await Promise.all([
+    query<UserDoc>(C.users, { where: [['client_group_id', '==', groupId]] }),
+    query<UserDoc>(C.users, { where: [['extra_group_ids', 'array-contains', groupId]] }),
+  ]);
+  return [...own.map((u) => ({ ...u, linked: false })), ...given.filter((u) => u.client_group_id !== groupId).map((u) => ({ ...u, linked: true }))];
+}
+
+/** Lets a client login also open another client group, or takes that away again. Its own group always stays. */
+export async function setExtraGroup(userId: string, groupId: string, on: boolean): Promise<void> {
+  await db.collection(C.users).doc(userId).update({ extra_group_ids: on ? FieldValue.arrayUnion(groupId) : FieldValue.arrayRemove(groupId), updated_at: now() });
+}
+
+/**
+ * Changes a login's name, contact email and mobile, or username. The username is what they sign in with, so the new one
+ * is reserved and the old one freed in one step. Signing in itself does not depend on the email (accounts use an
+ * internal address), so changing it never locks anyone out.
+ */
+export async function updateLoginDetails(u: UserDoc, to: { name?: string; email?: string; mobile?: string; username?: string }): Promise<void> {
+  const username = to.username?.trim().toLowerCase();
+  await db.runTransaction(async (t) => {
+    if (username && username !== u.username) await checkUnique(t, C.uniqueUsername, username, u.id); // reads first
+    if (username && username !== u.username) {
+      if (u.username) releaseUnique(t, C.uniqueUsername, u.username);
+      claimUnique(t, C.uniqueUsername, username, u.id);
+    }
+    t.update(db.collection(C.users).doc(u.id), {
+      ...(to.name && { name: to.name }), ...(to.email && { email: to.email.trim().toLowerCase() }),
+      ...(to.mobile && { mobile: normalizeMobile(to.mobile) }), ...(username && { username }), updated_at: now(),
+    });
+  });
+}
 
 export const isLocked = (u: UserDoc) => !!u.locked_until && Date.parse(u.locked_until) > Date.now();
 

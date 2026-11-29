@@ -20,6 +20,8 @@ export class HttpError extends Error {
 export interface SessionUser {
   id: string; role: Role; name: string; email: string | null; mobile: string | null;
   client_group_id: string | null; monitoring_notice_ack_at: string | null; rights?: Rights;
+  /** Client logins: every client group they may open (their own and any given later). */
+  client_group_ids?: string[];
 }
 // Reuses the project-wide Express.Request augmentation (req.user / req.sessionHash) declared by the SQLite
 // session module; we only ever set these at runtime here, never import that module.
@@ -35,9 +37,10 @@ export function clearSessionCookie(res: Response) {
   res.clearCookie(config.cookieName, { path: '/', httpOnly: true, secure: config.isProd, sameSite: 'strict' });
 }
 
-const toSessionUser = (u: UserDoc): SessionUser => ({
+export const toSessionUser = (u: UserDoc): SessionUser => ({
   id: u.id, role: u.role, name: u.name, email: u.email, mobile: u.mobile,
   client_group_id: u.client_group_id, monitoring_notice_ack_at: u.monitoring_notice_ack_at, rights: rightsOf(u),
+  client_group_ids: [...new Set([u.client_group_id, ...(u.extra_group_ids ?? [])].filter((g): g is string => !!g))],
 });
 
 /** Attaches req.user when a valid, unexpired session cookie is present. */

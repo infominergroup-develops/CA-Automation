@@ -88,6 +88,8 @@ export interface UserDoc {
   password_hash?: string | null;
   status: 'active' | 'disabled';
   client_group_id: string | null;
+  /** Client logins: more client groups this login may also open (an owner of companies in several groups). */
+  extra_group_ids?: string[];
   /** A client login made with a client that waits for approval: kept off until the client is approved. */
   awaiting_approval?: boolean | null;
   failed_logins: number;
@@ -158,12 +160,17 @@ export interface ConsentDoc {
 }
 
 export type TaskStatus = 'requested' | 'assigned' | 'in_progress' | 'submitted' | 'rework' | 'approved' | 'cancelled';
+/** How often a task's work comes back; 'once' for one-off work. */
+export const FREQUENCIES = ['once', 'monthly', 'quarterly', 'yearly'] as const;
+
 export interface TaskDoc {
   id: string;
   company_id: string;
   type: string;
   title: string;
   period: string | null;
+  /** How often this work comes back (monthly, quarterly, yearly), which decides how its period is written. */
+  frequency?: (typeof FREQUENCIES)[number] | null;
   instructions: string | null;
   assignee_id: string | null;
   reviewer_id: string | null;

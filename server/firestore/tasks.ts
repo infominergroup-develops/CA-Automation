@@ -17,7 +17,7 @@ const events = (taskId: string) => tasks().doc(taskId).collection('events');
 export const getTask = (id: string) => getById<TaskDoc>(C.tasks, id);
 
 export interface NewTask {
-  company_id: string; type: string; title: string; period?: string; instructions?: string;
+  company_id: string; type: string; title: string; period?: string; frequency?: TaskDoc['frequency']; instructions?: string;
   assignee_id: string; reviewer_id: string; created_by: string;
   due_date?: string; statutory_due?: string; priority?: TaskDoc['priority']; estimate_hours?: number;
   gstin?: string;
@@ -26,7 +26,7 @@ export interface NewTask {
 export async function createTask(t: NewTask): Promise<string> {
   const id = newId();
   const doc: TaskDoc = {
-    id, company_id: t.company_id, type: t.type, title: t.title, period: t.period ?? null, instructions: t.instructions ?? null,
+    id, company_id: t.company_id, type: t.type, title: t.title, period: t.period ?? null, frequency: t.frequency ?? null, instructions: t.instructions ?? null,
     assignee_id: t.assignee_id, reviewer_id: t.reviewer_id, created_by: t.created_by,
     due_date: t.due_date ?? null, statutory_due: t.statutory_due ?? null, priority: t.priority ?? 'normal', gstin: t.gstin ?? null,
     status: 'assigned', estimate_hours: t.estimate_hours ?? null, rework_count: 0,

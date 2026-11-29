@@ -15,6 +15,7 @@ interface StaffDash {
   myOpenTasks: number; myRework: number; toReview: number; accessRequests: number; clientRequests: number;
   pendingDocs: number; overdue: number; privacyOpen: number;
   upcoming: { id: string; title: string; status: string; due_date: string; company: string }[];
+  byPerson: { id: string; name: string; role: string; tasks: { id: string; title: string; status: string; due_date: string | null; period: string | null; company: string }[] }[];
 }
 
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
@@ -103,6 +104,8 @@ function StaffDashboard() {
           )}
         </Card>
 
+        {u.role === 'director' && d && <WorkByPerson people={d.byPerson} today={todayIso} />}
+
         <Card title="Needs your attention" className="lg:col-span-2" padded={false}>
           {!d ? <div className="p-5"><LoadingRows rows={3} /></div> : !attention.length ? (
             <EmptyState icon={CircleCheck} title="All caught up">Nothing is waiting on you right now.</EmptyState>
@@ -126,6 +129,48 @@ function StaffDashboard() {
 }
 
 interface ClientDash { openTasks: number; reuploadDocs: number; recentlyCompleted: { id: string; title: string; approved_at: string; client_note: string | null }[] }
+
+/** Directors: each team member's tasks in hand (assigned, in progress, sent back, waiting for review), soonest due first. */
+function WorkByPerson({ people, today }: { people: StaffDash['byPerson']; today: string }) {
+  const busy = people.reduce((n, p) => n + p.tasks.length, 0);
+  return (
+    <Card title="Ongoing work by person" description={`${busy} open task${busy === 1 ? '' : 's'} across ${people.length} people. Open a name to see their tasks.`}
+      className="lg:col-span-5 lg:order-last" padded={false}>
+      <ul className="divide-y divide-line">
+        {people.map((p) => {
+          const late = p.tasks.filter((t) => t.due_date && t.due_date < today).length;
+          const review = p.tasks.filter((t) => t.status === 'submitted').length;
+          return (
+            <li key={p.id}>
+              <details className="group">
+                <summary className="flex items-center gap-3 px-5 py-3 cursor-pointer list-none hover:bg-slate-50">
+                  <ChevronRight className="size-4 text-slate-400 group-open:rotate-90 transition-transform" aria-hidden />
+                  <span className="flex-1 min-w-0"><span className="font-semibold text-ink">{p.name}</span> <span className="text-xs text-slate-500">{p.role}</span></span>
+                  {!!late && <span className="text-xs font-semibold text-red-700">{late} overdue</span>}
+                  {!!review && <span className="text-xs text-slate-500">{review} in review</span>}
+                  <span className="min-w-7 h-7 px-2 rounded-full bg-ink text-white text-xs font-bold grid place-items-center tabular-nums" aria-label={`${p.tasks.length} open tasks`}>{p.tasks.length}</span>
+                </summary>
+                {!p.tasks.length ? <p className="px-12 pb-3 text-sm text-slate-500">Nothing open.</p> : (
+                  <ul className="pb-2">
+                    {p.tasks.map((t) => (
+                      <li key={t.id}>
+                        <Link to={`/tasks/${t.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-12 pr-5 py-2 hover:bg-slate-50">
+                          <span className="flex-1 min-w-48 text-sm"><span className="font-medium text-ink">{t.title}</span><span className="text-slate-500"> · {t.company}{t.period ? ` · ${t.period}` : ''}</span></span>
+                          {t.due_date && <span className={`text-xs tabular-nums ${t.due_date < today ? 'text-red-700 font-semibold' : 'text-slate-500'}`}>Due {fmtDate(t.due_date)}</span>}
+                          <StatusBadge status={t.status} />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </details>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
 
 function ClientHome() {
   const u = useUser();

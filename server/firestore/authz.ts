@@ -54,8 +54,12 @@ async function computeScope(u: SessionUser): Promise<string[] | null> {
         ...(me?.client_ids ?? []), ...sets.flatMap((s) => s.company_ids),
       ])];
     }
-    case 'client':
-      return (await query<CompanyDoc>(C.companies, { where: [['group_id', '==', u.client_group_id ?? '']] })).map((c) => c.id);
+    case 'client': {
+      // Their own client group and any others they were given.
+      const groups = u.client_group_ids ?? (u.client_group_id ? [u.client_group_id] : []);
+      const lists = await Promise.all(groups.map((g) => query<CompanyDoc>(C.companies, { where: [['group_id', '==', g]] })));
+      return lists.flat().map((c) => c.id);
+    }
   }
 }
 
@@ -71,6 +75,19 @@ export async function assertCompany(u: SessionUser, companyId: string): Promise<
   // Until approved, only the people who decide (its manager, directors) work on it.
   if (c.approval === 'pending' && (u.role === 'employee' || u.role === 'client')) throw new HttpError(403, 'This client is waiting for approval by its manager or a director.', 'pending');
   return c;
+}
+
+/**
+ * The approved companies of a client group that this person may work on, for work set up for the whole group.
+ * 404 when there are none, so a group outside their clients looks the same as one that does not exist.
+ */
+export async function groupCompanies(u: SessionUser, groupId: string): Promise<CompanyDoc[]> {
+  const scope = await companyScope(u);
+  const list = (await query<CompanyDoc>(C.companies, { where: [['group_id', '==', groupId]] }))
+    .filter((c) => c.approval !== 'pending' && (!scope || scope.includes(c.id)))
+    .sort((a, b) => a.legal_name.localeCompare(b.legal_name));
+  if (!list.length) throw new HttpError(404, 'No clients of yours are in this group.');
+  return list;
 }
 
 /** Anyone who may see the company sees all its files: for an employee, a client they added or have an open task for. */

@@ -11,10 +11,12 @@ import {
 } from '../components/ui';
 import type { StaffUser } from './Clients';
 import { GstStateField } from '../components/GstStateField';
+import { ClientOrGroup, groupsOf } from '../components/ClientOrGroup';
+import { FREQUENCY_LABEL, periodsFor, type Frequency } from '../period';
 import { stateOf } from '../gst';
 
 export interface TaskRow {
-  id: string; company_id: string; company: string; type: string; title: string; period: string | null; status: string; gstin?: string | null;
+  id: string; company_id: string; company: string; type: string; title: string; period: string | null; frequency?: Frequency | null; status: string; gstin?: string | null;
   priority: string; due_date: string | null; assignee: string | null; reviewer: string | null; rework_count: number;
   estimate_hours: number | null; seconds_logged: number; updated_at: string;
 }
@@ -196,11 +198,11 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
   { companyId?: string; assignTaskId?: string; initial?: Partial<Record<string, string>>; onClose: () => void; onDone: () => void }) {
   const u = useUser();
   const toast = useToast();
-  const [companies] = useLoad(() => api<{ id: string; legal_name: string; gstins?: string[] }[]>('/companies'));
+  const [companies] = useLoad(() => api<{ id: string; legal_name: string; gstins?: string[]; group_id: string; group_name: string; approval?: string | null }[]>('/companies'));
   const [staff] = useLoad(() => api<StaffUser[]>('/users'));
   const [meta] = useLoad(() => api<{ types: string[] }>('/tasks/meta'));
   const [f, setF] = useState({
-    company_id: companyId ?? '', type: initial?.type ?? 'GST return', title: initial?.title ?? '', period: '', instructions: initial?.instructions ?? '',
+    for: 'client', group_id: '', frequency: 'once', company_id: companyId ?? '', type: initial?.type ?? 'GST return', title: initial?.title ?? '', period: '', instructions: initial?.instructions ?? '',
     assignee_id: '', reviewer_id: u.id, due_date: '', statutory_due: '', priority: 'normal', estimate_hours: '', gstin: '',
   });
   const [err, setErr] = useState<unknown>();
@@ -209,9 +211,16 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
   const active = staff?.filter((s) => s.status === 'active') ?? [];
   const sameReviewer = f.assignee_id && f.assignee_id === f.reviewer_id;
 
+  const open = companies?.filter((c) => c.approval !== 'pending') ?? [];
+  const groups = groupsOf(open);
+  const toGroup = f.for === 'group' && !companyId && !assignTaskId;
+  const periods = periodsFor(f.frequency as Frequency);
+  const setFrequency = (frequency: string) => setF({ ...f, frequency, period: periodsFor(frequency as Frequency).usual });
   const save = async () => {
     setBusy(true); setErr(undefined);
-    const body: Record<string, unknown> = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ''));
+    const { for: _for, ...rest } = f;
+    const body: Record<string, unknown> = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== ''));
+    if (toGroup) { delete body.company_id; delete body.gstin; } else delete body.group_id;
     if (f.estimate_hours) body.estimate_hours = Number(f.estimate_hours);
     try {
       if (assignTaskId) {
@@ -219,8 +228,8 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
         await api(`/tasks/${assignTaskId}/assign`, { body });
         toast('Request assigned');
       } else {
-        await api('/tasks', { body });
-        toast('Task created and assigned');
+        const made = await api<{ ids: string[] }>('/tasks', { body });
+        toast(made.ids.length > 1 ? `${made.ids.length} tasks created, one for each client in the group` : 'Task created and assigned');
       }
       onDone();
     } catch (e) { setErr(e); } finally { setBusy(false); }
@@ -228,20 +237,28 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
 
   return (
     <Modal title={assignTaskId ? 'Assign client request' : 'New task'} onClose={onClose} wide
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!f.title || !f.assignee_id || (!assignTaskId && !f.company_id) || !!sameReviewer}>{assignTaskId ? 'Assign' : 'Create task'}</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!f.title || !f.assignee_id || (!assignTaskId && !(toGroup ? f.group_id : f.company_id)) || !!sameReviewer}>{assignTaskId ? 'Assign' : 'Create task'}</Button></>}>
       <div className="space-y-5">
         <div className="grid sm:grid-cols-2 gap-4">
           {!companyId && !assignTaskId && (
-            <Field label="Client">
-              <Select value={f.company_id} onChange={set('company_id')}>
-                <option value="">Choose a client</option>{companies?.map((c) => <option key={c.id} value={c.id}>{c.legal_name}</option>)}
-              </Select>
-            </Field>
+            <ClientOrGroup value={f} groups={groups} companies={open} onChange={(v) => setF({ ...f, ...v, gstin: '' })}
+              groupHint="One task is made for each client in the group, all assigned as below." />
           )}
           <Field label="Type"><Select value={f.type} onChange={set('type')}>{meta?.types.map((t) => <option key={t}>{t}</option>)}</Select></Field>
           <Field label="Title"><Input value={f.title} onChange={set('title')} placeholder="e.g. GSTR-3B Sep 2026" /></Field>
-          <Field label="Period" optional><Input value={f.period} onChange={set('period')} placeholder="e.g. Sep 2026 or FY 2025-26" /></Field>
-          {!assignTaskId && <GstStateField gstins={companies?.find((c) => c.id === f.company_id)?.gstins} value={f.gstin} onChange={(gstin) => setF({ ...f, gstin })} />}
+          <Field label="Frequency">
+            <Select value={f.frequency} onChange={(e) => setFrequency(e.target.value)}>
+              {(Object.keys(FREQUENCY_LABEL) as Frequency[]).map((k) => <option key={k} value={k}>{FREQUENCY_LABEL[k]}</option>)}
+            </Select>
+          </Field>
+          {periods.options.length ? (
+            <Field label="Period" hint="Starts on the last month, quarter or year that has ended.">
+              <Select value={f.period} onChange={set('period')}>{periods.options.map((p) => <option key={p} value={p}>{p}</option>)}</Select>
+            </Field>
+          ) : (
+            <Field label="Period" optional><Input value={f.period} onChange={set('period')} placeholder="e.g. Sep 2026 or FY 2025-26" /></Field>
+          )}
+          {!assignTaskId && !toGroup && <GstStateField gstins={companies?.find((c) => c.id === f.company_id)?.gstins} value={f.gstin} onChange={(gstin) => setF({ ...f, gstin })} />}
         </div>
         <div className="grid sm:grid-cols-2 gap-4">
           <Field label="Assign to">
