@@ -28,9 +28,25 @@ export const C = {
   taskNames: 'task_names',
   deletedCompanies: 'deleted_companies',
   faqs: 'faqs',
+  leads: 'leads',
 } as const;
 
 export type Role = 'director' | 'manager' | 'employee' | 'client';
+
+/** Leads page access: employees get view or edit from a director or manager; directors and managers always manage. */
+export type LeadAccess = 'view' | 'edit';
+export const LEAD_STATUSES = ['new', 'contacted', 'proposal', 'negotiation', 'won', 'lost'] as const;
+export type LeadStatus = typeof LEAD_STATUSES[number];
+/** A prospective client: who they are, what service they want, who follows them up and when. */
+export interface LeadDoc {
+  id: string; name: string; contact_person: string | null; mobile: string | null; email: string | null; city: string | null;
+  service: string; source: string | null; status: LeadStatus; value: number | null; assigned_to: string | null;
+  /** Dates as YYYY-MM-DD: when the lead came in, the next follow-up, and the expected (or actual, once won or lost) close. */
+  start_date: string; next_followup: string | null; close_date: string | null;
+  notes: string | null; followups: LeadFollowup[];
+  created_by: string; created_at: string; updated_by: string; updated_at: string;
+}
+export interface LeadFollowup { at: string; by: string; note: string; next_followup: string | null }
 
 export interface ClientGroupDoc { id: string; name: string; created_at: string; created_by: string | null }
 
@@ -103,6 +119,8 @@ export interface UserDoc {
   /** Managers: false once the director limits them to chosen clients (absent = every client). */
   all_clients?: boolean;
   designation_id?: string | null;
+  /** Employees: what they may do on the Leads page, as a director or manager shared it (absent = no access). */
+  leads?: LeadAccess | null;
   /** What the person signs in with; unique. Email and mobile are contact details that several logins may share. */
   username?: string;
   /** The Firebase Authentication account's email: the real email for accounts made before usernames, else an internal address. */

@@ -6,7 +6,7 @@ import { hasCurrentConsent } from './consents.ts';
 import { destroySession, loadValidSession, touchSession } from './sessions.ts';
 import { getUserById } from './users.ts';
 import { rightsOf, type Right, type Rights } from './rights.ts';
-import type { Role, UserDoc } from './types.ts';
+import type { LeadAccess, Role, UserDoc } from './types.ts';
 
 /**
  * Request layer for the Firestore app: async session middleware, role/consent guards, CSRF defence, and
@@ -22,6 +22,8 @@ export interface SessionUser {
   client_group_id: string | null; monitoring_notice_ack_at: string | null; rights?: Rights;
   /** Client logins: every client group they may open (their own and any given later). */
   client_group_ids?: string[];
+  /** The Leads page: directors and managers manage it; employees see or edit it only when shared with them. */
+  leads?: LeadAccess | 'manage' | null;
 }
 // Reuses the project-wide Express.Request augmentation (req.user / req.sessionHash) declared by the SQLite
 // session module; we only ever set these at runtime here, never import that module.
@@ -41,6 +43,7 @@ export const toSessionUser = (u: UserDoc): SessionUser => ({
   id: u.id, role: u.role, name: u.name, email: u.email, mobile: u.mobile,
   client_group_id: u.client_group_id, monitoring_notice_ack_at: u.monitoring_notice_ack_at, rights: rightsOf(u),
   client_group_ids: [...new Set([u.client_group_id, ...(u.extra_group_ids ?? [])].filter((g): g is string => !!g))],
+  leads: u.role === 'director' || u.role === 'manager' ? 'manage' : u.role === 'employee' ? u.leads ?? null : null,
 });
 
 /** Attaches req.user when a valid, unexpired session cookie is present. */

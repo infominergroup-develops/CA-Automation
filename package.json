@@ -33,7 +33,8 @@
     "test:import": "tsx tests/client-import.mts",
     "test:zip": "tsx tests/zip.mts",
     "test:names": "tsx tests/names.mts",
-    "test:period": "tsx tests/period.mts"
+    "test:period": "tsx tests/period.mts",
+    "test:leads": "tsx tests/leads-groups.mts"
   },
   "dependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1147.0",

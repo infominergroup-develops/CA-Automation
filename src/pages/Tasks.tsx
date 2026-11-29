@@ -213,14 +213,16 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
 
   const open = companies?.filter((c) => c.approval !== 'pending') ?? [];
   const groups = groupsOf(open);
-  const toGroup = f.for === 'group' && !companyId && !assignTaskId;
+  // From a client's page: that client, or every firm in its group when it has more than one.
+  const ownGroup = companyId ? groups.find((g) => g.id === open.find((c) => c.id === companyId)?.group_id) : undefined;
+  const toGroup = f.for === 'group' && !assignTaskId && (!companyId || !!ownGroup);
   const periods = periodsFor(f.frequency as Frequency);
   const setFrequency = (frequency: string) => setF({ ...f, frequency, period: periodsFor(frequency as Frequency).usual });
   const save = async () => {
     setBusy(true); setErr(undefined);
     const { for: _for, ...rest } = f;
     const body: Record<string, unknown> = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== ''));
-    if (toGroup) { delete body.company_id; delete body.gstin; } else delete body.group_id;
+    if (toGroup) { delete body.company_id; delete body.gstin; if (ownGroup) body.group_id = ownGroup.id; } else delete body.group_id;
     if (f.estimate_hours) body.estimate_hours = Number(f.estimate_hours);
     try {
       if (assignTaskId) {
@@ -237,12 +239,20 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
 
   return (
     <Modal title={assignTaskId ? 'Assign client request' : 'New task'} onClose={onClose} wide
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!f.title || !f.assignee_id || (!assignTaskId && !(toGroup ? f.group_id : f.company_id)) || !!sameReviewer}>{assignTaskId ? 'Assign' : 'Create task'}</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!f.title || !f.assignee_id || (!assignTaskId && !(toGroup ? f.group_id || ownGroup : f.company_id)) || !!sameReviewer}>{assignTaskId ? 'Assign' : 'Create task'}</Button></>}>
       <div className="space-y-5">
         <div className="grid sm:grid-cols-2 gap-4">
           {!companyId && !assignTaskId && (
             <ClientOrGroup value={f} groups={groups} companies={open} onChange={(v) => setF({ ...f, ...v, gstin: '' })}
               groupHint="One task is made for each client in the group, all assigned as below." />
+          )}
+          {ownGroup && !assignTaskId && (
+            <Field label="For" hint={f.for === 'group' ? 'One task is made for each firm, all assigned as below.' : undefined}>
+              <Select value={f.for} onChange={(e) => setF({ ...f, for: e.target.value, gstin: '' })}>
+                <option value="client">This client only</option>
+                <option value="group">All {ownGroup.count} firms in {ownGroup.name}</option>
+              </Select>
+            </Field>
           )}
           <Field label="Type"><Select value={f.type} onChange={set('type')}>{meta?.types.map((t) => <option key={t}>{t}</option>)}</Select></Field>
           <Field label="Title"><Input value={f.title} onChange={set('title')} placeholder="e.g. GSTR-3B Sep 2026" /></Field>

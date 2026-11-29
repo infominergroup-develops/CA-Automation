@@ -5,7 +5,7 @@ import { config } from '../config.ts';
 import { zEmail, zGstin, zId, zMobile, zName, zPan, zText, zUsername } from '../shared.ts';
 import { passwordProblem } from '../security/crypto.ts';
 import { assertCompany, companyScope, inScope, userNames } from '../firestore/authz.ts';
-import { approveCompany, archiveCompany, gstinsOf } from '../firestore/clients.ts';
+import { approveCompany, archiveCompany, gstinsOf, moveCompanyToGroup } from '../firestore/clients.ts';
 import { db } from '../firestore/client.ts';
 import { HttpError, auditReq, h, parse, requireAuth, requireRole, type SessionUser } from '../firestore/http.ts';
 import { endAllSessions } from '../firestore/sessions.ts';
@@ -219,6 +219,13 @@ async function checkManager(managerId: string | undefined) {
   if (!m || !['manager', 'director'].includes(m.role) || m.status !== 'active') throw new HttpError(400, 'Assigned manager not found.');
 }
 
+const zWorkTypes = z.array(z.string().max(80)).max(50).optional().transform((a) => [...new Set(a ?? [])]);
+async function checkWorkTypes(ids: string[]) {
+  if (!ids.length) return;
+  const known = new Set((await query<{ id: string }>(C.workTypes)).map((w) => w.id));
+  if (!ids.every((w) => known.has(w))) throw new HttpError(400, 'Unknown work type.');
+}
+
 const companyDoc = (id: string, groupId: string, b: z.infer<typeof companyFields>, managerId: string | undefined, by: string): CompanyDoc => ({
   id, group_id: groupId, legal_name: b.legal_name, pan: b.pan ?? null, gstin: gstList(b)[0] ?? null, gstins: gstList(b),
   tally_name: b.tally_name ?? null, manager_id: managerId ?? null, created_at: now(), created_by: by, constitution: b.constitution ?? null,
@@ -228,7 +235,7 @@ adminRouter.post('/clients', requireRole('director', 'manager', 'employee'), h(a
   // No contact = a client whose files the firm keeps without giving them a portal login (one can be added later).
   const b = parse(z.object({
     group_name: zName(200).pipe(z.string().min(2)), company: companyFields, contact: contactFields.optional(),
-    work_types: z.array(z.string().max(80)).max(50).optional().transform((a) => [...new Set(a ?? [])]),
+    work_types: zWorkTypes,
   }), req.body);
   const managerId = b.company.manager_id ?? (req.user!.role === 'manager' ? req.user!.id : undefined);
   // Without one, no manager could see a client an employee added.
@@ -237,10 +244,7 @@ adminRouter.post('/clients', requireRole('director', 'manager', 'employee'), h(a
   await checkNotExisting(b.company.legal_name, gstList(b.company));
   const contact = b.contact;
   const password = contact ? clientPassword(contact.password) : undefined;
-  if (b.work_types.length) {
-    const known = new Set((await query<{ id: string }>(C.workTypes)).map((w) => w.id));
-    if (!b.work_types.every((w) => known.has(w))) throw new HttpError(400, 'Unknown work type.');
-  }
+  await checkWorkTypes(b.work_types);
   const groupId = newId(), companyId = newId();
   // The login first: it is the step that can fail (a username already taken), before anything else is written.
   const login = contact
@@ -262,8 +266,10 @@ adminRouter.post('/clients', requireRole('director', 'manager', 'employee'), h(a
   res.status(201).json({ groupId, companyId, userId, username: login?.username ?? null, pending });
 }));
 
+/** Adds another firm to a client group: the group's logins open it too, so one login serves all its firms. */
 adminRouter.post('/clients/:groupId/companies', requireRole('director', 'manager'), h(async (req, res) => {
-  const b = parse(companyFields, req.body);
+  const b = parse(companyFields.extend({ work_types: zWorkTypes }), req.body);
+  await checkWorkTypes(b.work_types);
   const group = await getById<ClientGroupDoc>(C.clientGroups, String(req.params.groupId));
   if (!group) throw new HttpError(404, 'Not found.');
   if (req.user!.role === 'manager') {
@@ -274,8 +280,8 @@ adminRouter.post('/clients/:groupId/companies', requireRole('director', 'manager
   await checkManager(managerId);
   await checkNotExisting(b.legal_name, gstList(b));
   const companyId = newId();
-  await db.collection(C.companies).doc(companyId).set(companyDoc(companyId, group.id, b, managerId, req.user!.id));
-  await auditReq(req, { action: 'company.created', objectType: 'company', objectId: companyId, companyId });
+  await db.collection(C.companies).doc(companyId).set({ ...companyDoc(companyId, group.id, b, managerId, req.user!.id), work_types: b.work_types });
+  await auditReq(req, { action: 'company.created', objectType: 'company', objectId: companyId, companyId, details: { group: group.name } });
   res.status(201).json({ id: companyId });
 }));
 
@@ -336,6 +342,22 @@ adminRouter.put('/companies/:id/constitution', requireRole('director', 'manager'
   res.json({ ok: true, constitution });
 }));
 
+/**
+ * Puts a firm under another client group, so that group's single login sees it (one login for all of an owner's firms).
+ * Directors, or the manager of the firm who can also see the new group.
+ */
+adminRouter.put('/companies/:id/group', requireRole('director', 'manager'), h(async (req, res) => {
+  const c = await assertCompany(req.user!, String(req.params.id));
+  const { group_id } = parse(z.object({ group_id: zId }), req.body);
+  if (group_id === c.group_id) throw new HttpError(400, 'The client is already in that group.');
+  const [from, to] = await Promise.all([getById<ClientGroupDoc>(C.clientGroups, c.group_id), getById<ClientGroupDoc>(C.clientGroups, group_id)]);
+  if (!to) throw new HttpError(404, 'Not found.');
+  await assertGroupInScope(req.user!, to.id);
+  await moveCompanyToGroup(c, to.id);
+  await auditReq(req, { action: 'company.group_changed', objectType: 'company', objectId: c.id, companyId: c.id, details: { from: from?.name ?? null, to: to.name } });
+  res.json({ ok: true });
+}));
+
 /** The director deletes a client. Its files are kept, encrypted and out of reach, for the legal retention period. */
 adminRouter.delete('/companies/:id', requireRole('director'), h(async (req, res) => {
   const c = await getById<CompanyDoc>(C.companies, String(req.params.id));
@@ -358,7 +380,7 @@ adminRouter.get('/companies', requireAuth, h(async (req, res) => {
     .sort((a, b) => a.group_name.localeCompare(b.group_name) || a.legal_name.localeCompare(b.legal_name));
   // Clients and employees do not need internal fields.
   if (u.role === 'client' || u.role === 'employee') {
-    return res.json(visible.map((c) => ({ id: c.id, legal_name: c.legal_name, group_name: c.group_name, gstin: c.gstin, gstins: gstinsOf(c), ...(u.role === 'employee' && { work_types: c.work_types ?? [], approval: c.approval ?? null, constitution: c.constitution ?? null }) })));
+    return res.json(visible.map((c) => ({ id: c.id, legal_name: c.legal_name, group_id: c.group_id, group_name: c.group_name, gstin: c.gstin, gstins: gstinsOf(c), ...(u.role === 'employee' && { work_types: c.work_types ?? [], approval: c.approval ?? null, constitution: c.constitution ?? null }) })));
   }
   const [users, pendingDocs, openTasks] = await Promise.all([
     userNames(),

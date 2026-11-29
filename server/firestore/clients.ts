@@ -48,6 +48,20 @@ export async function archiveCompany(c: CompanyDoc, by: string, reason: 'deleted
   }
 }
 
+/**
+ * Moves a client into another client group: that group's logins see it, the old group's do not. If the old group is left
+ * empty, its logins come along to the new group, so nobody loses the firm they had.
+ */
+export async function moveCompanyToGroup(c: CompanyDoc, groupId: string): Promise<void> {
+  await db.collection(C.companies).doc(c.id).update({ group_id: groupId });
+  if ((await query<CompanyDoc>(C.companies, { where: [['group_id', '==', c.group_id]], limit: 1 })).length) return;
+  for (const u of await loginsOfGroup(c.group_id)) {
+    const own = u.linked ? u.client_group_id : groupId;
+    const extra = [...new Set((u.extra_group_ids ?? []).map((g) => (g === c.group_id ? groupId : g)))].filter((g) => g !== own);
+    await db.collection(C.users).doc(u.id).update({ client_group_id: own, extra_group_ids: extra, updated_at: now() });
+  }
+}
+
 /** Approves a client an employee added: it opens, and so do its group's logins that were waiting with it. */
 export async function approveCompany(c: CompanyDoc, by: string): Promise<void> {
   await db.collection(C.companies).doc(c.id).update({ approval: null, approved_by: by, approved_at: now() });
