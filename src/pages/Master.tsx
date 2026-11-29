@@ -352,7 +352,12 @@ function Designations({ titles, staff, onChange }: { titles: Designation[]; staf
 }
 
 interface Person { id: string; name: string; role: string; status: string; email: string | null; username: string | null; group_name: string | null; rights: Rights; custom: boolean }
-const RIGHT_LABEL: Record<keyof Rights, string> = { view: 'View', edit: 'Review', move: 'Move files', download: 'Download', downloadFolder: 'Download folders', delete: 'Delete files', deleteFolder: 'Delete folders' };
+const RIGHT_LABEL: Record<keyof Rights, string> = {
+  view: 'View', edit: 'Review', move: 'Move files', moveFolder: 'Move folders', renameFile: 'Rename files', renameFolder: 'Rename folders',
+  download: 'Download', downloadFolder: 'Download folders', delete: 'Delete files', deleteFolder: 'Delete folders',
+};
+const STAFF_RIGHTS = ['view', 'edit', 'move', 'moveFolder', 'renameFile', 'renameFolder', 'download', 'downloadFolder', 'delete', 'deleteFolder'] as const;
+const CLIENT_RIGHTS = ['view', 'download', 'downloadFolder', 'delete'] as const;
 const title = (role: string) => role[0].toUpperCase() + role.slice(1);
 
 /** The director changes staff roles and ticks what each person, staff or client, may do with files. */
@@ -362,6 +367,7 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
   const confirm = useConfirm();
   const [people, loadErr, reload] = useLoad(() => api<Person[]>('/rights'));
   const [q, setQ] = useState('');
+  const [show, setShow] = useState<'all' | 'staff' | 'client'>('all');
   const [err, setErr] = useState<unknown>();
   // Ticks show at once and saves go one after another, so quick clicks never undo one another.
   const [ticked, setTicked] = useState<Record<string, Rights>>({});
@@ -393,9 +399,11 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
     }
   };
   if (!people) return loadErr ? <ErrorText error={loadErr} /> : <LoadingRows rows={6} />;
-  const active = people.filter((p) => p.status === 'active');
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = (p: Person) => words.every((w) => `${p.name} ${p.group_name ?? ''} ${p.email ?? ''} ${p.username ?? ''} ${p.role}`.toLowerCase().includes(w));
+  const active = people.filter((p) => p.status === 'active' && found(p));
   const staff = active.filter((p) => p.role !== 'client');
-  const clients = active.filter((p) => p.role === 'client' && `${p.name} ${p.group_name} ${p.email}`.toLowerCase().includes(q.toLowerCase()));
+  const clients = active.filter((p) => p.role === 'client');
   const box = (p: Person, r: keyof Rights, locked = false) => (
     <Td key={r} className="text-center">
       <input type="checkbox" className="size-4 accent-brand-500 disabled:opacity-40" aria-label={`${RIGHT_LABEL[r]} for ${p.name}`}
@@ -407,10 +415,22 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
   );
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-56 max-w-md">
+          <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name, client, email or role" aria-label="Search people" className="pl-9" />
+        </div>
+        <Select value={show} onChange={(e) => setShow(e.target.value as typeof show)} aria-label="Show" className="w-44">
+          <option value="all">Staff and clients</option>
+          <option value="staff">Staff only</option>
+          <option value="client">Client logins only</option>
+        </Select>
+      </div>
       <ErrorText error={err} />
-      <Card title="Staff" padded={false}
-        description="Change someone's role, and tick what they may do with client files. View = open files in the portal; Review = accept a file or ask the client to re-upload it; Move files = move them to another year, folder or month; Download = save a copy; Download folders = save a whole folder as one .zip; Delete files = remove a file; Delete folders = remove a folder with every file in it. Everyone can upload and make folders. Directors always have every right.">
-        <Table head={['Name', 'Role', 'View', 'Review', 'Move files', 'Download', 'Download folders', 'Delete files', 'Delete folders', '']}>
+      {show !== 'client' && <Card title="Staff" padded={false}
+        description="Change someone's role, and tick what they may do with client files. View = open files in the portal; Review = accept a file or ask the client to re-upload it; Move files = move them to another year or folder; Move folders = move a folder with everything in it; Rename files / folders = change their names; Download = save a copy; Download folders = save a whole folder as one .zip; Delete files = remove a file; Delete folders = remove a folder with every file in it. Everyone can upload and make folders. Directors always have every right.">
+        {!staff.length ? <EmptyState icon={Users} title="Nothing matches" /> : (
+        <Table head={['Name', 'Role', ...STAFF_RIGHTS.map((r) => RIGHT_LABEL[r]), '']}>
           {staff.map((p) => (
             <tr key={p.id}>
               <Td><div className="font-semibold text-ink">{p.name}{p.id === me.id && <span className="text-xs font-normal text-slate-400"> (you)</span>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
@@ -419,33 +439,28 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
                   {['director', 'manager', 'employee'].map((r) => <option key={r} value={r}>{title(r)}</option>)}
                 </Select>
               </Td>
-              {(['view', 'edit', 'move', 'download', 'downloadFolder', 'delete', 'deleteFolder'] as const).map((r) => box(p, r, p.role === 'director'))}
+              {STAFF_RIGHTS.map((r) => box(p, r, p.role === 'director'))}
               {resetCell(p)}
             </tr>
           ))}
         </Table>
-      </Card>
-      <Card title="Client logins" padded={false}
-        description="What each client login may do with their own company's files. Delete lets them remove files they uploaded themselves, within 24 hours."
-        actions={
-          <div className="relative">
-            <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search clients" aria-label="Search client logins" className="pl-9 w-56! h-9!" />
-          </div>
-        }>
+        )}
+      </Card>}
+      {show !== 'staff' && <Card title="Client logins" padded={false}
+        description="What each client login may do with their own company's files. Delete lets them remove files they uploaded themselves, within 24 hours. Clients never move or rename.">
         {!clients.length ? <EmptyState icon={Users} title={q ? 'Nothing matches' : 'No client logins yet'} /> : (
-          <Table head={['Name', 'Client', 'View', 'Download', 'Download folders', 'Delete own uploads', '']}>
+          <Table head={['Name', 'Client', ...CLIENT_RIGHTS.map((r) => (r === 'delete' ? 'Delete own uploads' : RIGHT_LABEL[r])), '']}>
             {clients.map((p) => (
               <tr key={p.id}>
                 <Td><div className="font-semibold text-ink">{p.name}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
                 <Td className="text-slate-600">{p.group_name}</Td>
-                {(['view', 'download', 'downloadFolder', 'delete'] as const).map((r) => box(p, r))}
+                {CLIENT_RIGHTS.map((r) => box(p, r))}
                 {resetCell(p)}
               </tr>
             ))}
           </Table>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }

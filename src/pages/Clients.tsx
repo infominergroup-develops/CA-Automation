@@ -9,14 +9,15 @@ import { readClientSheet, type ImportRow } from '../clientImport';
 import { ReportsPanel } from './Reports';
 import {
   Alert, Badge, Button, Card, Chip, EmptyState, ErrorText, Field, Input, LoadingRows, Modal, PageHeader, Select, StatusBadge, Table, Tabs, Td, Textarea,
-  useConfirm, useLoad, useToast,
+  useAction, useConfirm, useLoad, useToast,
 } from '../components/ui';
 import { TaskForm, TaskTable, type TaskRow } from './Tasks';
+import { CONSTITUTIONS, constitutionOf, type Constitution } from '../constitution';
 
 interface Company {
   id: string; legal_name: string; pan: string | null; gstin: string | null; tally_name: string | null; group_id: string;
   group_name: string; manager_name: string | null; pending_docs: number; open_tasks: number; work_types?: string[];
-  manager_id?: string | null; approval?: 'pending' | null; gstins?: string[];
+  manager_id?: string | null; approval?: 'pending' | null; gstins?: string[]; constitution?: Constitution | null;
 }
 
 /** GSTINs typed in one box, separated by commas, spaces or new lines. */
@@ -121,7 +122,7 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
   const toast = useToast();
   const [staff] = useLoad(() => api<StaffUser[]>('/users'));
   const clientPassword = useClientPassword();
-  const [f, setF] = useState({ group_name: '', legal_name: '', pan: '', gstin: '', tally_name: '', manager_id: '', name: '', mobile: '', email: '', password: '', username: '' });
+  const [f, setF] = useState({ group_name: '', legal_name: '', constitution: '', pan: '', gstin: '', tally_name: '', manager_id: '', name: '', mobile: '', email: '', password: '', username: '' });
   const hasMaster = useHasClientMaster();
   const [types] = useLoad(() => (hasMaster ? api<{ id: string; name: string }[]>('/work-types') : Promise.resolve([])));
   const [work, setWork] = useState<string[]>([]);
@@ -137,7 +138,7 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
       const made = await api<{ username: string | null; pending: boolean }>('/clients', {
         body: {
           group_name: f.group_name || f.legal_name,
-          company: { legal_name: f.legal_name, pan: f.pan, gstin: splitGstins(f.gstin)[0] ?? '', gstins: splitGstins(f.gstin).slice(1), tally_name: f.tally_name || undefined, manager_id: f.manager_id || undefined },
+          company: { legal_name: f.legal_name, constitution: f.constitution || undefined, pan: f.pan, gstin: splitGstins(f.gstin)[0] ?? '', gstins: splitGstins(f.gstin).slice(1), tally_name: f.tally_name || undefined, manager_id: f.manager_id || undefined },
           ...(withLogin && { contact: { name: f.name, mobile: f.mobile, email: f.email, username: f.username.trim(), ...(clientPassword && { password: f.password }) } }),
           ...(work.length && { work_types: work }),
         },
@@ -150,13 +151,19 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
   };
   return (
     <Modal title="New client" description="Creates the company, and a portal login for the client contact if you want one." onClose={onClose} wide
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!f.legal_name || loginMissing || (u.role === 'employee' && !f.manager_id)}>Create client</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!f.legal_name || !f.constitution || loginMissing || (u.role === 'employee' && !f.manager_id)}>Create client</Button></>}>
       <div className="space-y-6">
         <fieldset>
           <legend className="text-[13px] font-semibold uppercase tracking-wide text-slate-500 mb-3">Company</legend>
           <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Legal name"><Input value={f.legal_name} onChange={set('legal_name')} placeholder="e.g. Sharma Traders Pvt Ltd" /></Field>
             <Field label="Client group" optional hint="Owner or family group. Defaults to the company name."><Input value={f.group_name} onChange={set('group_name')} /></Field>
+            <Field label="Constitution">
+              <Select value={f.constitution} onChange={set('constitution')}>
+                <option value="">Choose…</option>
+                {CONSTITUTIONS.map((k) => <option key={k} value={k}>{k}</option>)}
+              </Select>
+            </Field>
             <Field label="PAN" optional><Input value={f.pan} onChange={set('pan')} maxLength={10} className="uppercase font-mono" placeholder="AAAAA9999A" /></Field>
             <Field label="GSTIN" optional hint="Registered in more than one state? Enter each, separated by commas.">
               <Input value={f.gstin} onChange={set('gstin')} maxLength={400} className="uppercase font-mono" placeholder="09AAAAA9999A1Z5" />
@@ -255,6 +262,8 @@ function StaffCompany() {
             {groupIfOther(c) && <Badge>Group · {groupIfOther(c)}</Badge>}
             {gstinsOf(c).map((g) => <Badge key={g}>{stateOf(g)} · <span className="font-mono">{g}</span></Badge>)}
             {managerial && <button type="button" onClick={() => setEditingGst(true)} className="text-xs font-semibold text-brand-700 hover:underline">{gstinsOf(c).length ? 'Edit GST numbers' : 'Add GST numbers'}</button>}
+            {managerial ? <ConstitutionPicker companyId={c.id} value={c.constitution ?? null} onDone={reload} />
+              : c.constitution && <Badge>{c.constitution}</Badge>}
             {c.pan && <Badge><span className="font-mono">PAN {c.pan}</span></Badge>}
             {c.manager_name && <Badge tone="brand">Manager · {c.manager_name}</Badge>}
           </span>
@@ -462,6 +471,18 @@ export function ClientRequests() {
 const gstinsOf = (c: { gstin: string | null; gstins?: string[] }) => (c.gstins?.length ? c.gstins : c.gstin ? [c.gstin] : []);
 
 /** A client's GST registrations, one per state; the first is the main one. */
+/** A client's constitution in its header; directors and managers change it here, which is recorded in the audit trail. */
+function ConstitutionPicker({ companyId, value, onDone }: { companyId: string; value: Constitution | null; onDone: () => void }) {
+  const { busy, run } = useAction();
+  const change = (v: string) => run(() => api(`/companies/${companyId}/constitution`, { method: 'PUT', body: { constitution: v || null } }), 'Constitution saved').then(onDone);
+  return (
+    <Select value={value ?? ''} disabled={busy} onChange={(e) => change(e.target.value)} aria-label="Constitution" className={`h-7! w-auto! py-0! text-xs! ${value ? '' : 'text-amber-700!'}`}>
+      <option value="">Constitution not set</option>
+      {CONSTITUTIONS.map((k) => <option key={k} value={k}>{k}</option>)}
+    </Select>
+  );
+}
+
 function GstEditor({ companyId, gstins, onClose, onDone }: { companyId: string; gstins: string[]; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [text, setText] = useState(gstins.join('\n'));
@@ -514,7 +535,7 @@ function ImportClients({ onClose }: { onClose: () => void }) {
     const out: Record<number, ImportResult> = { ...done };
     for (const r of ready) {
       try {
-        await api('/clients', { body: { group_name: r.name, company: { legal_name: r.name, pan: r.pan, gstin: r.gstins[0] ?? '', gstins: r.gstins.slice(1) } } });
+        await api('/clients', { body: { group_name: r.name, company: { legal_name: r.name, constitution: constitutionOf(r.constitution) || undefined, pan: r.pan, gstin: r.gstins[0] ?? '', gstins: r.gstins.slice(1) } } });
         out[r.line] = 'added';
       } catch (e) { out[r.line] = (e as Error).message; }
       setDone({ ...out });
@@ -528,17 +549,18 @@ function ImportClients({ onClose }: { onClose: () => void }) {
       : done[r.line] ? <Badge tone="amber">{done[r.line]}</Badge> : <span className="text-slate-400">Ready</span>;
   return (
     <Modal title="Import clients from Excel" wide="full" onClose={onClose}
-      description="Columns needed: the client name, and if you have them GSTIN and PAN. Each row becomes a client without a portal login; a login can be added later. Clients that already exist (same name or GSTIN) are skipped."
+      description="Columns needed: the client name, and if you have them constitution, GSTIN and PAN. Each row becomes a client without a portal login; a login can be added later. Clients that already exist (same name or GSTIN) are skipped."
       footer={<><Button variant="ghost" onClick={onClose}>Close</Button><Button busy={busy} disabled={!ready.length} onClick={run}>{ready.length ? `Add ${ready.length} client${ready.length === 1 ? '' : 's'}` : 'Nothing to add'}</Button></>}>
       <div className="space-y-4">
         <Input type="file" accept=".xlsx,.xls,.csv" aria-label="Excel file" onChange={(e) => read(e.target.files?.[0])} />
         <ErrorText error={err} />
         {rows && (rows.length ? (
-          <Table head={['Row', 'Client name', 'GSTIN', 'PAN', '']} label="Clients to import">
+          <Table head={['Row', 'Client name', 'Constitution', 'GSTIN', 'PAN', '']} label="Clients to import">
             {rows.map((r) => (
               <tr key={r.line}>
                 <Td className="text-slate-500 tabular-nums">{r.line}</Td>
                 <Td className="font-semibold text-ink">{r.name}</Td>
+                <Td className="text-xs">{constitutionOf(r.constitution) || <span className="text-slate-400">Not given</span>}</Td>
                 <Td className="font-mono text-xs">{r.gstins.length ? r.gstins.map((g) => <div key={g}>{g} <span className="font-sans text-slate-500">{GSTIN_RE.test(g) ? stateOf(g) : ''}</span></div>) : '—'}</Td>
                 <Td className="font-mono text-xs">{r.pan || '—'}</Td>
                 <Td>{status(r)}</Td>

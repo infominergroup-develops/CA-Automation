@@ -8,7 +8,7 @@ import { config } from '../config.ts';
 import { cleanName, detectFileType, zFy, zText } from '../shared.ts';
 import { assertCompany, canViewDocument, inScope, userNames } from '../firestore/authz.ts';
 import {
-  IntegrityError, cleanSubfolder, createDocument, folderPath, docFolder, moveDocument, getDocumentMeta, listCategories, listDocuments, reviewDocument, sendDocument, softDeleteDocument, streamDocument,
+  IntegrityError, cleanSubfolder, createDocument, folderPath, docFolder, moveDocument, getDocumentMeta, renameDocument, segment, listCategories, listDocuments, reviewDocument, sendDocument, softDeleteDocument, streamDocument,
 } from '../firestore/documents.ts';
 import { ZipWriter } from '../zip.ts';
 import { HttpError, auditReq, can, h, noRight, parse, requireAuth, requireRight } from '../firestore/http.ts';
@@ -156,6 +156,22 @@ documentsRouter.post('/documents/:id/move', requireRight('move'), h(async (req, 
   res.json({ ok: true });
 }));
 
+/** Renames a file. Its type stays: the extension is always the original one, so a rename can never turn a PDF into a program. */
+documentsRouter.patch('/documents/:id/name', requireRight('renameFile'), h(async (req, res) => {
+  const { name } = parse(z.object({ name: zText(180).min(1) }), req.body);
+  const doc = await getDocumentMeta(String(req.params.id));
+  if (!doc || !(await inScope(req.user!, doc.company_id))) throw new HttpError(404, 'Not found.');
+  await assertCompany(req.user!, doc.company_id);
+  const ext = /\.[^./\\]{1,10}$/.exec(doc.original_name)?.[0] ?? '';
+  const base = (ext && name.toLowerCase().endsWith(ext.toLowerCase()) ? name.slice(0, -ext.length) : name)
+    .replace(/[\u0000-\u001f\u007f"\\/<>:|?*]/g, '_').trim();
+  if (!base) throw new HttpError(400, 'Enter a name.');
+  const to = (base + ext).slice(0, 180);
+  await renameDocument(doc.id, to);
+  await auditReq(req, { action: 'document.renamed', objectType: 'document', objectId: doc.id, companyId: doc.company_id, details: { from: doc.original_name, to } });
+  res.json({ ok: true, name: to });
+}));
+
 /**
  * Soft delete, for people with the delete right: staff any file they can see (only directors by default); clients
  * only their own uploads within 24 hours. The encrypted file is kept for retention.
@@ -219,6 +235,61 @@ documentsRouter.get('/companies/:companyId/folders/download', requireRight('down
     }
   }
   await zip.finish();
+}));
+
+/**
+ * Moves every file of a folder to `toPath` in `toFy`, keeping the folders inside it. Afterwards they are plain folders
+ * (no document type or month), as when files are moved one by one. A few at a time: each is a copy inside the bucket.
+ */
+async function relocate(companyName: string, inside: { d: { id: string }; p: string }[], from: string, toFy: string, toPath: string) {
+  const list = [...inside];
+  while (list.length) {
+    await Promise.all(list.splice(0, 8).map(async ({ d, p }) => {
+      const doc = await getDocumentMeta(d.id);
+      if (!doc) return;
+      const subfolder = cleanSubfolder([toPath, p.slice(from.length)].join('/'));
+      await moveDocument(doc, { fy: toFy, categoryId: '', month: null, subfolder, folder: docFolder(companyName, toFy, '', null, subfolder) });
+    }));
+  }
+}
+
+const zFolder = z.object({ fy: zFy, path: z.string().max(2000).transform((p) => p.split('/').filter(Boolean).join('/')) });
+
+/** Renames a folder (not a year). A folder already called that, next to it, is refused rather than merged. */
+documentsRouter.post('/companies/:companyId/folders/rename', requireRight('renameFolder'), h(async (req, res) => {
+  const companyId = String(req.params.companyId);
+  const company = await assertCompany(req.user!, companyId);
+  const b = parse(zFolder.extend({ name: zText(40).min(1) }), req.body);
+  if (!b.path) throw new HttpError(400, 'A year cannot be renamed.');
+  const name = segment(b.name);
+  const parent = b.path.split('/').slice(0, -1).join('/');
+  const to = [parent, name].filter(Boolean).join('/');
+  const { inside } = await filesInFolder(companyId, b.fy, b.path);
+  if (!inside.length) throw new HttpError(404, 'This folder has no files.');
+  if (to !== b.path) {
+    const { inside: there } = await filesInFolder(companyId, b.fy, to);
+    if (there.some(({ d }) => !inside.some((i) => i.d.id === d.id))) throw new HttpError(409, `There is already a folder called ${name} here.`);
+  }
+  await relocate(company.legal_name, inside, b.path, b.fy, to);
+  await auditReq(req, { action: 'folder.renamed', objectType: 'folder', companyId,
+    details: { fy: b.fy, from: b.path, to, files: inside.length, document_ids: inside.map(({ d }) => d.id) } });
+  res.json({ ok: true, path: to });
+}));
+
+/** Moves a folder, with everything in it, into another folder or year. Files join any folder of the same name already there. */
+documentsRouter.post('/companies/:companyId/folders/move', requireRight('moveFolder'), h(async (req, res) => {
+  const companyId = String(req.params.companyId);
+  const company = await assertCompany(req.user!, companyId);
+  const b = parse(zFolder.extend({ to_fy: zFy, to_path: z.string().max(2000).default('').transform((p) => p.split('/').filter(Boolean).join('/')) }), req.body);
+  if (!b.path) throw new HttpError(400, 'Choose a folder to move; a whole year cannot be moved.');
+  if (b.to_fy === b.fy && (b.to_path === b.path || b.to_path.startsWith(`${b.path}/`))) throw new HttpError(400, 'A folder cannot be moved into itself.');
+  const { inside } = await filesInFolder(companyId, b.fy, b.path);
+  if (!inside.length) throw new HttpError(404, 'This folder has no files.');
+  const to = [b.to_path, b.path.split('/').pop()].filter(Boolean).join('/');
+  await relocate(company.legal_name, inside, b.path, b.to_fy, to);
+  await auditReq(req, { action: 'folder.moved', objectType: 'folder', companyId,
+    details: { from: { fy: b.fy, path: b.path }, to: { fy: b.to_fy, path: to }, files: inside.length, document_ids: inside.map(({ d }) => d.id) } });
+  res.json({ ok: true, fy: b.to_fy, path: to });
 }));
 
 documentsRouter.post('/companies/:companyId/folders/delete', requireRight('deleteFolder'), h(async (req, res) => {

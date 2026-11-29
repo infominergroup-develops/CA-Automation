@@ -57,6 +57,13 @@ const types: [string, Buffer, string | null][] = [
   ['data.rar', Buffer.from('526172211A0700CF907300000D', 'hex'), 'application/x-rar-compressed'],
   ['report.exe', Buffer.from('anything'), null], ['run.bat', Buffer.from('del *'), null], ['page.html', Buffer.from('<script>'), null],
   ['renamed.dat', Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200)]), null], ['invoice.pdf', Buffer.from('<html><script>x</script>'), null],
+  // Insurers' PDFs with stray bytes before "%PDF-": readers open them, so they are taken; a disguised page is not.
+  ['policy.pdf', Buffer.from('\r\n\r\n%PDF-1.4\n1 0 obj\n%%EOF\n'), 'application/pdf'],
+  ['bom.pdf', Buffer.concat([Buffer.from('EFBBBF', 'hex'), Buffer.from('%PDF-1.7\n%%EOF\n')]), 'application/pdf'],
+  ['padded.pdf', Buffer.concat([Buffer.alloc(900, 0x20), Buffer.from('%PDF-1.5\n%%EOF\n')]), 'application/pdf'],
+  ['too-late.pdf', Buffer.concat([Buffer.alloc(1100, 0x20), Buffer.from('%PDF-1.5\n%%EOF\n')]), null],
+  ['page.pdf', Buffer.from('<html><body>x</body></html>\n%PDF-1.4\n'), null],
+  ['notpdf.txt', Buffer.from('\n%PDF-1.4\n'), 'text/plain'],
 ];
 for (const [name, bytes, want] of types) check(`type of ${name}: ${want ?? 'refused'}`, await detectType(bytes, name) === want, await detectType(bytes, name));
 

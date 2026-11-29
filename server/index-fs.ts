@@ -35,6 +35,9 @@ await ensureWorkTypes();
 const { ensureUsernames } = await import('./firestore/users.ts');
 const named = await ensureUsernames(); // logins made before usernames get one, made from their email
 if (named) console.log(`Usernames given to ${named} existing login${named > 1 ? 's' : ''}.`);
+const { tidyNames } = await import('./firestore/names.ts');
+const tidied = await tidyNames(); // names entered before they were tidied on entry: "RAVI KUMAR" -> "Ravi Kumar"
+if (tidied) await audit({ action: 'names.tidied', objectType: 'name', details: { count: tidied } });
 const accepted = await acceptStaffUploads(); // staff uploads need no review
 if (accepted) await audit({ action: 'document.staff_uploads_accepted', objectType: 'document', details: { count: accepted } });
 

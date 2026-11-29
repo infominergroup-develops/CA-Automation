@@ -12,6 +12,30 @@ import { z } from 'zod';
 
 export const zId = z.uuid();
 export const zText = (max: number) => z.string().trim().max(max);
+
+// Kept in capitals inside names: business forms, tax words, banks without vowels-only spelling, Roman numerals.
+const KEEP_UPPER = new Set(['LLP', 'HUF', 'OPC', 'AOP', 'BOI', 'GST', 'TDS', 'TCS', 'PAN', 'TAN', 'ITR', 'ROC', 'MCA', 'CA', 'CS', 'CMA', 'CEO', 'CFO',
+  'HR', 'IT', 'SBI', 'ICICI', 'IDBI', 'IDFC', 'UCO', 'LIC', 'ONGC', 'NGO', 'NRI', 'USA', 'UK', 'UAE', 'EPF', 'ESI', 'ESIC', 'PF', 'MSME', 'KYC',
+  'II', 'III', 'IV', 'VI', 'VII', 'VIII', 'IX', 'XI', 'XII']);
+// Short words with no vowel that are words, not initials, so they are capitalised (Pvt Ltd, Mr, Dr).
+const NOT_INITIALS = new Set(['PVT', 'LTD', 'MR', 'MRS', 'MS', 'DR', 'SMT', 'ST', 'JR', 'SR', 'MFG', 'BLDG', 'DEPT', 'BROS']);
+
+/**
+ * A name as it should look: each word with a capital first letter and the rest small ("ravi KUMAR" -> "Ravi Kumar").
+ * Initials and abbreviations stay in capitals: words with no vowel (BK, HDFC, GSTR) and the list above (LLP, HUF, II).
+ * shortcut: mixed-case brands (iPhone, McDonald) lose their casing; add them to KEEP_UPPER-style lists if that matters.
+ */
+export function properName(s: string): string {
+  return s.replace(/\s+/g, ' ').trim().replace(/\p{L}+/gu, (w, at: number, all: string) => {
+    const up = w.toUpperCase();
+    if (KEEP_UPPER.has(up)) return up;
+    if (/^s$/i.test(w) && /['\u2019]/.test(all[at - 1] ?? '')) return 's'; // Ram's
+    if (w.length > 1 && !NOT_INITIALS.has(up) && !/[AEIOUY]/i.test(w)) return up;
+    return up[0] + w.slice(1).toLowerCase();
+  });
+}
+/** zText for a person's or client's name, stored tidied by properName. */
+export const zName = (max: number) => zText(max).transform(properName);
 export const zFy = z.string().regex(/^20\d{2}-\d{2}$/, 'Use a financial year like 2025-26');
 export const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 export const zMobile = z.string().trim().transform((s) => s.replace(/[\s-]/g, '').replace(/^(\+91|0)/, ''))
@@ -114,9 +138,20 @@ export async function detectFileType(file: string, name: string): Promise<string
   } finally { await fh.close(); }
 }
 
+/**
+ * A PDF whose "%PDF-" comes after a few stray bytes (blank lines, a byte-order mark), as some insurers' and banks'
+ * systems make them. PDF readers accept the header anywhere in the first 1,024 bytes. A "<" before it would be a web
+ * page dressed as a PDF, so that is still refused.
+ */
+function isLatePdf(buf: Buffer): boolean {
+  const at = buf.subarray(0, 1024).indexOf('%PDF-');
+  return at > 0 && !buf.subarray(0, at).includes('<');
+}
+
 function typeOf(t: FileTypeResult | undefined, buf: Buffer, name: string): string | null {
   if (t && BLOCKED_BYTES.has(t.ext)) return null;
   if (t && ALLOWED[t.ext]) return ALLOWED[t.ext];
+  if (!t && /\.pdf$/i.test(name) && isLatePdf(buf)) return ALLOWED.pdf;
   // Old Word and Excel share one container with other programs' files (Outlook mail, installers), so the name decides.
   if (t?.ext === 'cfb') return /\.doc$/i.test(name) ? 'application/msword' : /\.xls$/i.test(name) ? 'application/vnd.ms-excel' : 'application/octet-stream';
   if (CHECKED_NAME.test(name)) return null;

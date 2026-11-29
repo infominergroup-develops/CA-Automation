@@ -39,12 +39,23 @@ export interface WorkTypeDoc { id: string; name: string; sort: number }
 /** Names of recurring work (GSTR-1, TDS return, ...) picked from a list when scheduling or adding one's own task. */
 export interface TaskNameDoc { id: string; name: string }
 /** A help answer for staff who are stuck, posted by a director. Plain text; `topic` groups them (may be empty). */
-export interface FaqDoc { id: string; topic: string; question: string; answer: string; created_by: string; created_at: string; updated_by: string; updated_at: string }
+export interface FaqDoc {
+  id: string; topic: string; question: string; answer: string; created_by: string; created_at: string; updated_by: string; updated_at: string;
+  /** Documents and videos the director attached; `key` is where the bytes are in the store. */
+  files?: FaqFile[];
+}
+export interface FaqFile { id: string; name: string; type: string; size: number; key: string; added_at: string }
 /** Staff titles (Senior Accountant, Article Assistant, ...), set by the director. A label only: rights come from the role. */
 export interface DesignationDoc { id: string; name: string; created_at: string }
 
 /** A named set of clients the director gives to staff. Not the client's own owner group (ClientGroupDoc). */
 export interface ClientSetDoc { id: string; name: string; company_ids: string[]; member_ids: string[]; created_at: string; created_by: string }
+
+/** A client's constitution. Same list as src/constitution.ts. */
+export const CONSTITUTIONS = [
+  'Individual', 'Proprietorship', 'Partnership firm', 'LLP', 'Private limited company', 'Public limited company', 'One person company',
+  'Section 8 company', 'HUF', 'Trust', 'Society', 'AOP / BOI', 'Government body', 'Other',
+] as const;
 
 export interface CompanyDoc {
   id: string;
@@ -63,6 +74,8 @@ export interface CompanyDoc {
   /** Added by an employee: waits for its manager or a director. Files, tasks and the client's login stay closed until then. */
   approval?: 'pending' | null;
   approved_by?: string; approved_at?: string;
+  /** Proprietorship, LLP, Private limited company, ... (CONSTITUTIONS); null when not given. */
+  constitution?: (typeof CONSTITUTIONS)[number] | null;
 }
 
 export interface UserDoc {
@@ -95,7 +108,7 @@ export interface UserDoc {
   /** When the password was last changed (by the person, or reset by the firm). The password is in Firebase Authentication. */
   password_changed_at?: string;
   /** File rights the director set for this person; absent = the role's defaults (see rights.ts). */
-  rights?: Partial<Record<'view' | 'edit' | 'move' | 'download' | 'delete' | 'deleteFolder', boolean>> | null;
+  rights?: Partial<Record<import('./rights.ts').Right, boolean>> | null;
 }
 
 export interface SessionDoc {

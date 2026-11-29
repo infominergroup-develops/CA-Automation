@@ -164,6 +164,9 @@ export async function moveDocument(doc: DocumentDoc, to: { fy: string; categoryI
   if (key !== doc.blob_key) await blobs.delete(doc.blob_key).catch((e) => console.error(`Old copy left at ${doc.blob_key}`, e));
 }
 
+/** The name shown and used when saving the file. The stored copy keeps its key: the id inside it keeps it unique. */
+export const renameDocument = (id: string, name: string) => db.collection(C.documents).doc(id).update({ original_name: name });
+
 export const getDocumentMeta = async (id: string) => {
   const d = await getById<DocumentDoc>(C.documents, id);
   return d && !d.deleted_at ? d : undefined; // full doc (callers need company_id/category_id for authz)

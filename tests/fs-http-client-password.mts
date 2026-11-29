@@ -14,6 +14,7 @@ import { createStaffUser } from '../server/firestore/users.ts';
 import { addMonths, runOn, todayIst } from '../server/firestore/schedules.ts';
 import { ensureSettingDefaults } from '../server/firestore/settings.ts';
 import { acceptStaffUploads, ensureCategories, getDocumentMeta } from '../server/firestore/documents.ts';
+import { tidyNames } from '../server/firestore/names.ts';
 
 if (process.env.OTP_PROVIDER !== 'off') throw new Error('Run with OTP_PROVIDER=off');
 let pass = 0, fail = 0;
@@ -35,17 +36,18 @@ const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
 function browser() {
   let cookie = '';
-  const call = async (method: string, p: string, body?: unknown) => {
+  const call = async (method: string, p: string, body?: unknown, extra: Record<string, string> = {}) => {
     const isForm = body instanceof FormData;
     const r = await fetch(base + p, {
       method, body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
-      headers: { ...(body !== undefined && !isForm ? { 'content-type': 'application/json' } : {}), 'x-requested-with': 'fetch', origin: 'http://localhost:5173', cookie },
+      headers: { ...(body !== undefined && !isForm ? { 'content-type': 'application/json' } : {}), 'x-requested-with': 'fetch', origin: 'http://localhost:5173', cookie, ...extra },
     });
     const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
     return { status: r.status, headers: r.headers, data: (r.headers.get('content-type') ?? '').includes('json') ? await r.json() as any : Buffer.from(await r.arrayBuffer()) as any };
   };
   return {
     get: (p: string) => call('GET', p),
+    range: (p: string, range: string) => call('GET', p, undefined, { range }),
     post: (p: string, b: unknown = {}) => call('POST', p, b),
     patch: (p: string, b: unknown) => call('PATCH', p, b),
     put: (p: string, b: unknown) => call('PUT', p, b),
@@ -240,7 +242,7 @@ try {
   check('master changes are audited', (await dir.get('/api/audit?action=client_set.')).data.length >= 3);
 
   // Roles and file rights, set by the director per person.
-  const R = (view: boolean, edit: boolean, download: boolean, del: boolean, folders = false, move = edit) => ({ view, edit, move, download, downloadFolder: download, delete: del, deleteFolder: folders });
+  const R = (view: boolean, edit: boolean, download: boolean, del: boolean, folders = false, move = edit) => ({ view, edit, move, moveFolder: move, renameFile: move, renameFolder: move, download, downloadFolder: download, delete: del, deleteFolder: folders });
   const tdoc = theirs.data[0].id, dl = `/api/documents/${tdoc}/download`;
   check('only the director sees and sets rights', (await mgr.get('/api/rights')).status === 403 && (await mgr.put(`/api/users/${empId}/rights`, { rights: R(true, true, true, true) })).status === 403);
   const people = (await dir.get('/api/rights')).data as any[];
@@ -382,15 +384,34 @@ try {
   check('a director edits it', (await dir.put(`/api/faqs/${faq.data.id}`, { ...faqQ, topic: 'GST returns' })).status === 200
     && ((await mgr.get('/api/faqs')).data as any[])[0].topic === 'GST returns');
   check('an employee cannot remove it', (await emp2.del(`/api/faqs/${faq.data.id}`)).status === 403);
+  // Documents and videos on a question: videos play in the page, in pieces so they can be skipped through.
+  const mp4 = Buffer.concat([Buffer.from('000000186674797069736f6d0000020069736f6d69736f32', 'hex'), Buffer.alloc(4000, 7)]);
+  const att = () => { const f = new FormData(); f.append('files', new Blob([mp4]), 'How to file.mp4'); f.append('files', new Blob([Buffer.from('%PDF-1.4\nsteps\n%%EOF\n')]), 'Steps.pdf'); return f; };
+  check('an employee cannot attach to an FAQ', (await emp2.post(`/api/faqs/${faq.data.id}/files`, att())).status === 403);
+  const added = await dir.post(`/api/faqs/${faq.data.id}/files`, att());
+  check('a director attaches a video and a PDF', added.status === 201 && (added.data as any[]).map((f) => f.type).join() === 'video/mp4,application/pdf', added.data);
+  check('...where they are stored stays on the server', !JSON.stringify((await emp2.get('/api/faqs')).data).includes('_help/'));
+  const vid = `/api/faqs/${faq.data.id}/files/${added.data[0].id}`;
+  const whole = await emp2.get(vid);
+  check('staff watch the video in the page', whole.status === 200 && /^inline/.test(whole.headers.get('content-disposition') ?? '') && whole.headers.get('accept-ranges') === 'bytes' && Buffer.compare(whole.data, mp4) === 0);
+  const part = await emp2.range(vid, 'bytes=0-23');
+  check('...in pieces, so it can be skipped through', part.status === 206 && part.headers.get('content-range') === `bytes 0-23/${mp4.length}` && Buffer.compare(part.data, mp4.subarray(0, 24)) === 0, part.headers.get('content-range'));
+  check('...from the end too', Buffer.compare((await emp2.range(vid, 'bytes=-10')).data, mp4.subarray(-10)) === 0);
+  check('a range past the end is refused', (await emp2.range(vid, `bytes=${mp4.length}-`)).status === 416);
+  check('a client cannot open help files', (await cli.get(vid)).status === 403);
+  check('programs cannot be attached', (await dir.post(`/api/faqs/${faq.data.id}/files`, (() => { const f = new FormData(); f.append('files', new Blob([Buffer.from('MZ\x90\x00')]), 'setup.exe'); return f; })())).status === 415);
+  check('a director removes an attachment', (await dir.del(`/api/faqs/${faq.data.id}/files/${added.data[1].id}`)).status === 200
+    && ((await emp2.get('/api/faqs')).data as any[])[0].files.length === 1);
   check('a director removes it', (await dir.del(`/api/faqs/${faq.data.id}`)).status === 200 && !((await emp2.get('/api/faqs')).data as any[]).length);
   check('editing a removed FAQ is 404', (await dir.put(`/api/faqs/${faq.data.id}`, faqQ)).status === 404);
+  check('...and its video went with it', (await emp2.get(vid)).status === 404);
 
   // --- Task names: directors and managers keep the list
   check('an employee cannot add a task name', (await emp2.post('/api/task-names', { name: 'GSTR-1 filing' })).status === 403);
   const gstr1 = await mgr.post('/api/task-names', { name: 'GSTR-1 filing' });
   check('a manager adds a task name', gstr1.status === 201 && gstr1.data.id === 'gstr-1-filing', gstr1.data);
   check('...once', (await dir.post('/api/task-names', { name: 'gstr 1 filing' })).status === 409);
-  check('the team sees the list', ((await emp2.get('/api/task-names')).data as any[]).map((t) => t.name).join() === 'GSTR-1 filing');
+  check('the team sees the list, its name tidied', ((await emp2.get('/api/task-names')).data as any[]).map((t) => t.name).join() === 'GSTR-1 Filing');
   const T = gstr1.data.id;
 
   // --- Scheduled tasks: directors and managers set them; the whole team sees them while on; anyone may take one
@@ -407,7 +428,7 @@ try {
   const later = await mgr.post('/api/schedules', { company_id: companyId, start: day(20), end: day(25), task_name_id: T, repeat: 'yearly' });
   check('director and manager schedule tasks', onNow.status === 201 && later.status === 201, [onNow.data, later.data]);
   const listed = (await emp2.get("/api/schedules")).data as any[];
-  check("the whole team sees them, on now first", listed.length === 2 && listed[0].id === onNow.data.id && listed[0].task === 'GSTR-1 filing' && listed[0].live && !listed[1].live && listed[0].company === "Mehta Traders Pvt Ltd", listed);
+  check("the whole team sees them, on now first", listed.length === 2 && listed[0].id === onNow.data.id && listed[0].task === 'GSTR-1 Filing' && listed[0].live && !listed[1].live && listed[0].company === "Mehta Traders Pvt Ltd", listed);
   check('the team is told about the one on now', (await emp2.get('/api/dashboard')).data.scheduledNow === 1);
   check('anyone takes it', (await emp.post(`/api/schedules/${onNow.data.id}/take`, {})).status === 200);
   check('...only once', (await mgr.post(`/api/schedules/${onNow.data.id}/take`, {})).status === 409);
@@ -437,7 +458,7 @@ try {
   const own = await emp2.post('/api/tasks/own', { company_id: kapoorOwn, task_name_id: T, reviewer_id: mgrId });
   check('an employee adds their own task', own.status === 201, own.data);
   const ownRow = ((await emp2.get('/api/tasks?view=mine')).data as any[]).find((t) => t.id === own.data.id);
-  check('...assigned to them, named from the list, approved by whoever gave it', ownRow?.title === 'GSTR-1 filing' && ownRow?.assignee_id === emp2Id && ownRow?.reviewer_id === mgrId, ownRow);
+  check('...assigned to them, named from the list, approved by whoever gave it', ownRow?.title === 'GSTR-1 Filing' && ownRow?.assignee_id === emp2Id && ownRow?.reviewer_id === mgrId, ownRow);
   check('managers cannot use it to make tasks for others', (await mgr.post('/api/tasks/own', { company_id: kapoorOwn, task_name_id: T, reviewer_id: dirId })).status === 403);
   await emp2.post(`/api/tasks/${own.data.id}/start`);
   check('they finish and submit it', (await emp2.post(`/api/tasks/${own.data.id}/submit`, { note: 'Filed' })).status === 200);
@@ -489,6 +510,49 @@ try {
   check('...with its inner folders kept, only that folder, repeats numbered', names === 'Inner/two (2).pdf,Inner/two.pdf,one.pdf', names);
   check('an empty folder is 404', (await dir.get(`/api/companies/${MS}/folders/download?fy=2026-27&path=Nothing`)).status === 404);
   check('folder downloads are audited', JSON.parse((await dir.get('/api/audit?action=folder.downloaded')).data[0]?.details ?? '{}').files === 3);
+
+  // --- Renaming files and folders, moving folders: their own rights, like moving files (directors and managers by default)
+  const MD = `/api/companies/${MS}/documents`, MF = `/api/companies/${MS}/folders`;
+  const msDocs = async () => (await dir.get(MD)).data as any[];
+  const oneId = (await msDocs()).find((d) => d.original_name === 'one.pdf').id;
+  check('an employee cannot rename a file by default', (await emp2.patch(`/api/documents/${oneId}/name`, { name: 'x' })).status === 403);
+  const rn = await mgr.patch(`/api/documents/${oneId}/name`, { name: 'Sale deed 2026' });
+  check('a manager renames a file; its type stays', rn.status === 200 && rn.data.name === 'Sale deed 2026.pdf', rn.data);
+  check('...whatever is typed after the name', (await mgr.patch(`/api/documents/${oneId}/name`, { name: 'deed.exe' })).data.name === 'deed.exe.pdf');
+  check('a client never renames', (await cli.patch(`/api/documents/${oneId}/name`, { name: 'y' })).status === 403);
+  check('an employee cannot rename or move folders by default', (await emp2.post(`${MF}/rename`, { fy: '2026-27', path: 'Zip', name: 'A' })).status === 403
+    && (await emp2.post(`${MF}/move`, { fy: '2026-27', path: 'Zip', to_fy: '2026-27', to_path: 'Other' })).status === 403);
+  check('renaming onto a folder already there is refused', (await mgr.post(`${MF}/rename`, { fy: '2026-27', path: 'Zip', name: 'Other' })).status === 409);
+  check('a year cannot be renamed', (await mgr.post(`${MF}/rename`, { fy: '2026-27', path: '', name: 'A' })).status === 400);
+  const ren = await mgr.post(`${MF}/rename`, { fy: '2026-27', path: 'Zip', name: 'Archive' });
+  check('a manager renames a folder, inner folders kept', ren.status === 200 && ren.data.path === 'Archive'
+    && (await msDocs()).filter((d) => d.path.startsWith('Archive')).map((d) => d.path).sort().join() === 'Archive,Archive/Inner,Archive/Inner');
+  check('...and the stored copies move with it', (await getDocumentMeta(oneId))!.blob_key.includes('/2026-27/Archive/'));
+  check('a folder cannot go into itself', (await mgr.post(`${MF}/move`, { fy: '2026-27', path: 'Archive', to_fy: '2026-27', to_path: 'Archive/Inner' })).status === 400);
+  const fmv = await mgr.post(`${MF}/move`, { fy: '2026-27', path: 'Archive/Inner', to_fy: '2026-27', to_path: 'Other' });
+  check('a manager moves a folder into another', fmv.status === 200 && fmv.data.path === 'Other/Inner'
+    && (await msDocs()).filter((d) => d.original_name === 'two.pdf').every((d) => d.path === 'Other/Inner'));
+  const toYear = await mgr.post(`${MF}/move`, { fy: '2026-27', path: 'Other', to_fy: '2025-26', to_path: '' });
+  check('...or into another year', toYear.status === 200 && (await msDocs()).filter((d) => d.path.startsWith('Other')).every((d) => d.fy === '2025-26'));
+  check('folder renames and moves are audited', (await dir.get('/api/audit?action=folder.renamed')).data.length === 1 && (await dir.get('/api/audit?action=folder.moved')).data.length === 2
+    && (await dir.get('/api/audit?action=document.renamed')).data.length === 2);
+  await dir.put(`/api/users/${emp2Id}/rights`, { rights: { ...R(true, false, true, false), moveFolder: true, renameFolder: true } });
+  check('the director can give an employee just the folder rights', (await emp2.post(`${MF}/rename`, { fy: '2026-27', path: 'Archive', name: 'Old archive' })).status === 200
+    && (await emp2.patch(`/api/documents/${oneId}/name`, { name: 'z' })).status === 403);
+
+  // --- Names look tidy: a capital first letter, the rest small; abbreviations and initials kept. Constitution asked.
+  const caps = await dir.post('/api/clients', { group_name: 'SHARMA GROUP', company: { legal_name: 'BK SHARMA TRADERS PVT LTD', constitution: 'Private limited company' } });
+  const sharma = () => dir.get('/api/companies').then((r) => (r.data as any[]).find((c) => c.id === caps.data.companyId));
+  check('client names are tidied when saved', (await sharma())?.legal_name === 'BK Sharma Traders Pvt Ltd' && (await sharma())?.group_name === 'Sharma Group', await sharma());
+  check('the constitution is kept', (await sharma())?.constitution === 'Private limited company');
+  check('an unknown constitution is refused', (await dir.post('/api/clients', { group_name: 'Zed', company: { legal_name: 'Zed Co', constitution: 'Company' } })).status === 400);
+  check('the same name in other capitals is still the same client', (await dir.post('/api/clients', { group_name: 'Another Group', company: { legal_name: 'bk sharma traders pvt ltd' } })).status === 409);
+  check('a manager changes the constitution', (await mgr.put(`/api/companies/${caps.data.companyId}/constitution`, { constitution: 'LLP' })).status === 200 && (await sharma())?.constitution === 'LLP');
+  check('an employee cannot', (await emp2.put(`/api/companies/${caps.data.companyId}/constitution`, { constitution: 'HUF' })).status === 403);
+  check('staff names are tidied too', (await dir.post('/api/users', { name: 'rohit VERMA', role: 'employee', email: 'r@firm.test', mobile: '9000000009', password: PW })).status === 201
+    && ((await dir.get('/api/users')).data as any[]).some((x) => x.name === 'Rohit Verma'));
+  await db.collection('companies').doc(caps.data.companyId).update({ legal_name: 'BK SHARMA TRADERS PVT LTD' });
+  check('names saved before are tidied once at start', (await tidyNames()) >= 1 && (await sharma())?.legal_name === 'BK Sharma Traders Pvt Ltd' && (await tidyNames()) === 0);
 
   check('scheduling and taking are audited', ((await dir.get('/api/audit?action=schedule.')).data as any[]).map((a) => a.action).sort().join() === 'schedule.created,schedule.created,schedule.created,schedule.created,schedule.created,schedule.ended,schedule.ended,schedule.taken,schedule.taken,schedule.taken', (await dir.get('/api/audit?action=schedule.')).data.map((a: any) => a.action));
 

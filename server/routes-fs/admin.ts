@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { config } from '../config.ts';
-import { zEmail, zGstin, zId, zMobile, zPan, zText, zUsername } from '../shared.ts';
+import { zEmail, zGstin, zId, zMobile, zName, zPan, zText, zUsername } from '../shared.ts';
 import { passwordProblem } from '../security/crypto.ts';
 import { assertCompany, companyScope, inScope, userNames } from '../firestore/authz.ts';
 import { approveCompany, archiveCompany, gstinsOf } from '../firestore/clients.ts';
@@ -16,7 +16,7 @@ import { checkPassword } from '../firestore/firebase-auth.ts';
 import {
   UniquenessError, ackMonitoringNotice, createClientLogin, createStaffLogin, getUserById, setUserStatus, updatePassword,
 } from '../firestore/users.ts';
-import { C, type AccessGrantDoc, type ClientGroupDoc, type CompanyDoc, type DesignationDoc, type TaskDoc, type UserDoc } from '../firestore/types.ts';
+import { C, CONSTITUTIONS, type AccessGrantDoc, type ClientGroupDoc, type CompanyDoc, type DesignationDoc, type TaskDoc, type UserDoc } from '../firestore/types.ts';
 import { OPEN_STATUSES } from '../firestore/tasks.ts';
 
 export const adminRouter = Router();
@@ -44,7 +44,7 @@ adminRouter.get('/users', requireRole('director', 'manager', 'employee'), h(asyn
 }));
 
 const newStaff = z.object({
-  name: zText(120).min(2),
+  name: zName(120).pipe(z.string().min(2)),
   role: z.enum(['director', 'manager', 'employee']),
   email: zEmail,
   mobile: zMobile,
@@ -107,17 +107,18 @@ adminRouter.post('/me/monitoring-ack', requireRole('director', 'manager', 'emplo
 
 const optional = <T extends z.ZodType>(s: T) => s.optional().or(z.literal('').transform(() => undefined));
 const companyFields = z.object({
-  legal_name: zText(200).min(2),
+  legal_name: zName(200).pipe(z.string().min(2)),
   pan: optional(zPan),
   gstin: optional(zGstin),
   /** More registrations, one per state. Together with `gstin` they make the client's list. */
   gstins: z.array(zGstin).max(40).optional(),
   tally_name: zText(200).optional(),
   manager_id: zId.optional(),
+  constitution: z.enum(CONSTITUTIONS).optional(),
 });
 // Firebase accounts are email-based, so every login needs one.
 const contactFields = z.object({
-  name: zText(120).min(2), mobile: zMobile, email: zEmail, password: z.string().max(200).optional(),
+  name: zName(120).pipe(z.string().min(2)), mobile: zMobile, email: zEmail, password: z.string().max(200).optional(),
   username: zUsername.optional().or(z.literal('').transform(() => undefined)), // made from the email when left out
 });
 
@@ -164,13 +165,13 @@ async function checkManager(managerId: string | undefined) {
 
 const companyDoc = (id: string, groupId: string, b: z.infer<typeof companyFields>, managerId: string | undefined, by: string): CompanyDoc => ({
   id, group_id: groupId, legal_name: b.legal_name, pan: b.pan ?? null, gstin: gstList(b)[0] ?? null, gstins: gstList(b),
-  tally_name: b.tally_name ?? null, manager_id: managerId ?? null, created_at: now(), created_by: by,
+  tally_name: b.tally_name ?? null, manager_id: managerId ?? null, created_at: now(), created_by: by, constitution: b.constitution ?? null,
 });
 
 adminRouter.post('/clients', requireRole('director', 'manager', 'employee'), h(async (req, res) => {
   // No contact = a client whose files the firm keeps without giving them a portal login (one can be added later).
   const b = parse(z.object({
-    group_name: zText(200).min(2), company: companyFields, contact: contactFields.optional(),
+    group_name: zName(200).pipe(z.string().min(2)), company: companyFields, contact: contactFields.optional(),
     work_types: z.array(z.string().max(80)).max(50).optional().transform((a) => [...new Set(a ?? [])]),
   }), req.body);
   const managerId = b.company.manager_id ?? (req.user!.role === 'manager' ? req.user!.id : undefined);
@@ -271,6 +272,15 @@ adminRouter.put('/companies/:id/gstins', requireRole('director', 'manager'), h(a
   res.json({ ok: true, gstins });
 }));
 
+/** Directors and managers set or change a client's constitution (null clears it). */
+adminRouter.put('/companies/:id/constitution', requireRole('director', 'manager'), h(async (req, res) => {
+  const c = await assertCompany(req.user!, String(req.params.id));
+  const { constitution } = parse(z.object({ constitution: z.enum(CONSTITUTIONS).nullable() }), req.body);
+  await db.collection(C.companies).doc(c.id).update({ constitution });
+  await auditReq(req, { action: 'company.constitution_set', objectType: 'company', objectId: c.id, companyId: c.id, details: { before: c.constitution ?? null, after: constitution } });
+  res.json({ ok: true, constitution });
+}));
+
 /** The director deletes a client. Its files are kept, encrypted and out of reach, for the legal retention period. */
 adminRouter.delete('/companies/:id', requireRole('director'), h(async (req, res) => {
   const c = await getById<CompanyDoc>(C.companies, String(req.params.id));
@@ -293,7 +303,7 @@ adminRouter.get('/companies', requireAuth, h(async (req, res) => {
     .sort((a, b) => a.group_name.localeCompare(b.group_name) || a.legal_name.localeCompare(b.legal_name));
   // Clients and employees do not need internal fields.
   if (u.role === 'client' || u.role === 'employee') {
-    return res.json(visible.map((c) => ({ id: c.id, legal_name: c.legal_name, group_name: c.group_name, gstin: c.gstin, gstins: gstinsOf(c), ...(u.role === 'employee' && { work_types: c.work_types ?? [], approval: c.approval ?? null }) })));
+    return res.json(visible.map((c) => ({ id: c.id, legal_name: c.legal_name, group_name: c.group_name, gstin: c.gstin, gstins: gstinsOf(c), ...(u.role === 'employee' && { work_types: c.work_types ?? [], approval: c.approval ?? null, constitution: c.constitution ?? null }) })));
   }
   const [users, pendingDocs, openTasks] = await Promise.all([
     userNames(),
@@ -305,7 +315,7 @@ adminRouter.get('/companies', requireAuth, h(async (req, res) => {
     id: c.id, legal_name: c.legal_name, pan: c.pan, gstin: c.gstin, gstins: gstinsOf(c), tally_name: c.tally_name, group_id: c.group_id,
     group_name: c.group_name, manager_id: c.manager_id, manager_name: c.manager_id ? users.get(c.manager_id)?.name ?? null : null,
     pending_docs: count(pendingDocs, c.id), open_tasks: count(openTasks, c.id), work_types: c.work_types ?? [],
-    approval: c.approval ?? null, added_by: c.created_by ? users.get(c.created_by)?.name ?? null : null,
+    approval: c.approval ?? null, added_by: c.created_by ? users.get(c.created_by)?.name ?? null : null, constitution: c.constitution ?? null,
   })));
 }));
 

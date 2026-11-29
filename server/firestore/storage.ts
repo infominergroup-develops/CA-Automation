@@ -10,14 +10,16 @@ const pipeline = pipe as unknown as (streams: (NodeJS.ReadableStream | NodeJS.Wr
  * Blob store for the encrypted document files (Firestore holds only metadata; files are too big for it).
  * Two backends with the same interface: Cloud Storage in production (DOCS_BUCKET set), local disk otherwise
  * — so the full upload/download/integrity flow can be tested without a storage emulator. Only ciphertext is
- * ever stored here; the app encrypts before put and decrypts after get.
+ * client file stored here is ciphertext; the app encrypts before put and decrypts after get. Help & FAQ attachments (firm
+ * training material, never client files) are stored as they are, so videos can be played from any point.
  */
 export interface BlobStore {
   put(key: string, bytes: Buffer): Promise<void>;
   get(key: string): Promise<Buffer>;
   /** For files of any size: writes what the streams produce, in order, without holding it in memory. */
   putStream(key: string, from: NodeJS.ReadableStream[]): Promise<void>;
-  getStream(key: string): Readable;
+  /** The stored bytes, or only `range` (both ends included), so a video can start playing anywhere. */
+  getStream(key: string, range?: { start: number; end: number }): Readable;
   copy(from: string, to: string): Promise<void>;
   delete(key: string): Promise<void>;
 }
@@ -35,7 +37,7 @@ class LocalBlob implements BlobStore {
     this.dir(key);
     await pipeline([...from, fs.createWriteStream(this.p(key), { mode: 0o600 })]);
   }
-  getStream(key: string) { return fs.createReadStream(this.p(key)); }
+  getStream(key: string, range?: { start: number; end: number }) { return fs.createReadStream(this.p(key), range); }
   async copy(from: string, to: string) { this.dir(to); fs.copyFileSync(this.p(from), this.p(to)); }
   async delete(key: string) { fs.rmSync(this.p(key), { force: true }); }
 }
@@ -53,9 +55,9 @@ class GcsBlob implements BlobStore {
     const b = await this.bucketP; // resumable (the default), so a large file survives a dropped connection
     await pipeline([...from, b.file(key).createWriteStream({ contentType: 'application/octet-stream', metadata: { cacheControl: 'no-store' } })]);
   }
-  getStream(key: string) {
+  getStream(key: string, range?: { start: number; end: number }) {
     const out = new PassThrough(); // returned at once; the bucket handle is ready long before the first download
-    this.bucketP.then((b) => pipeline([b.file(key).createReadStream(), out])).catch((e) => out.destroy(e));
+    this.bucketP.then((b) => pipeline([b.file(key).createReadStream(range ?? {}), out])).catch((e) => out.destroy(e));
     return out;
   }
   async copy(from: string, to: string) { const b = await this.bucketP; await b.file(from).copy(b.file(to)); } // inside the bucket, nothing downloaded

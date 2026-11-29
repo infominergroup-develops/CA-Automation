@@ -31,7 +31,8 @@
     "test:place": "tsx tests/place-file.mts",
     "test:csv": "tsx tests/csv.mts",
     "test:import": "tsx tests/client-import.mts",
-    "test:zip": "tsx tests/zip.mts"
+    "test:zip": "tsx tests/zip.mts",
+    "test:names": "tsx tests/names.mts"
   },
   "dependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1147.0",

@@ -1,7 +1,7 @@
 import { useEffect, useState, type DragEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Check, ChevronLeft, ChevronRight, Download, Eye, FileImage, FileSpreadsheet, FileText, FileArchive, Fingerprint, Folder, FolderInput, FolderOpen, FolderPlus, FolderUp, RotateCcw, Search, Trash2, UploadCloud, X,
+  Check, ChevronLeft, ChevronRight, Download, Eye, FileImage, FileSpreadsheet, FileText, FileArchive, Fingerprint, Folder, FolderInput, FolderOpen, FolderPlus, FolderUp, Pencil, RotateCcw, Search, Trash2, UploadCloud, X,
 } from 'lucide-react';
 import { api, currentFy, download, fetchBlob, fmtDateTime, fmtSize, fyOptions } from '../api';
 import { parseCsv } from '../csv';
@@ -50,6 +50,8 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
   const [viewing, setViewing] = useState<number | null>(null);
   const fy = params.get('fy') ?? '', path = params.get('path') ?? '';
   const [makingSub, setMakingSub] = useState(false);
+  const [renaming, setRenaming] = useState<{ title: string; label: string; initial: string; save: (name: string) => Promise<unknown> } | null>(null);
+  const [movingFolder, setMovingFolder] = useState(false);
   const [q, setQ] = useState('');
   const [docs, loadErr, reload, loading] = useLoad(() => (can.view ? api<Doc[]>(`/companies/${companyId}/documents`) : Promise.resolve([])), [companyId, can.view]);
   // Accept or ask for re-upload: the review ("edit") right; moving files is its own right. Directors and managers unless changed.
@@ -79,6 +81,11 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
     const r = await confirm({ title: 'Delete this document?', body: <><b>{d.original_name}</b> will be removed from the portal. The deletion is recorded in the audit trail.</>, confirmLabel: 'Delete', danger: true });
     if (r) attempt(() => api(`/documents/${d.id}`, { method: 'DELETE' }), 'Document deleted');
   };
+  const renameFile = (d: Doc) => setRenaming({ title: 'Rename file', label: 'File name', initial: d.original_name,
+    save: (name) => api(`/documents/${d.id}/name`, { method: 'PATCH', body: { name } }).then(() => { toast('File renamed'); reload(); }) });
+  const renameFolder = () => setRenaming({ title: 'Rename folder', label: 'Folder name', initial: path.split('/').pop() ?? '',
+    save: (name) => api<{ path: string }>(`/companies/${companyId}/folders/rename`, { body: { fy, path, name } })
+      .then((r) => { toast('Folder renamed'); reload(); open({ fy, path: r.path }); }) });
   const get = (d: Doc) => attempt(() => download(`/documents/${d.id}/download`, d.original_name));
   // Deleting a folder deletes every file in it, at any depth (the "delete folders" right in Masters).
   const removeFolder = async (t: { name: string; count: number; to: Place2 }, after?: () => void) => {
@@ -150,6 +157,12 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-sm font-semibold text-ink ring-1 ring-ink/15 hover:bg-slate-50">
               <Download className="size-4" aria-hidden />Download {path ? 'folder' : 'year'} (.zip)
             </a>
+          )}
+          {staff && can.renameFolder && !q && fy && path && here.length > 0 && (
+            <Button size="sm" variant="secondary" icon={Pencil} onClick={renameFolder}>Rename folder</Button>
+          )}
+          {staff && can.moveFolder && !q && fy && path && here.length > 0 && (
+            <Button size="sm" variant="secondary" icon={FolderInput} onClick={() => setMovingFolder(true)}>Move folder</Button>
           )}
           {/* The open folder's own delete buttons: every file directly here, or the whole folder with its inner folders. */}
           {staff && can.delete && !q && files.length > 0 && (
@@ -237,6 +250,7 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
                         {can.download && <IconButton label={`Download ${d.original_name}`} icon={Download} onClick={() => get(d)} />}
                         {managerial && d.review_status !== 'accepted' && <IconButton label="Accept" icon={Check} tone="success" onClick={() => accept(d)} />}
                         {managerial && d.review_status !== 'reupload' && <IconButton label="Ask for re-upload" icon={RotateCcw} tone="danger" onClick={() => askReupload(d)} />}
+                        {staff && can.renameFile && <IconButton label={`Rename ${d.original_name}`} icon={Pencil} onClick={() => renameFile(d)} />}
                         {canDelete(d) && <IconButton label="Delete" icon={Trash2} onClick={() => remove(d)} />}
                       </div>
                     </div>
@@ -253,11 +267,75 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
       )}
       {makingSub && <NewSubfolder taken={tiles.map((t) => t.name)} onClose={() => setMakingSub(false)}
         onDone={(name) => { setMakingSub(false); open({ fy, path: join(path, name) }); }} />}
+      {renaming && <RenameBox {...renaming} onClose={() => setRenaming(null)} />}
+      {movingFolder && (
+        <MoveFolder companyId={companyId} all={docs ?? []} at={{ fy, path }} onClose={() => setMovingFolder(false)}
+          onDone={(to) => { setMovingFolder(false); reload(); open(to); }} />
+      )}
       {moving && (
         <MoveFiles docs={(docs ?? []).filter((d) => picked.has(d.id))} all={docs ?? []} at={{ fy, path }}
           onClose={() => setMoving(false)} onDone={() => { setMoving(false); setPicked(new Set()); reload(); }} />
       )}
     </div>
+  );
+}
+
+/** Asks for a new name, starting from the current one; the dialog stays open with the reason if saving fails. */
+function RenameBox({ title, label, initial, save, onClose }: { title: string; label: string; initial: string; save: (name: string) => Promise<unknown>; onClose: () => void }) {
+  const [name, setName] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>();
+  const ok = !!name.trim() && name.trim() !== initial;
+  const go = async () => {
+    setBusy(true); setErr(undefined);
+    try { await save(name.trim()); onClose(); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={title} description="The change is recorded in the audit trail." onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} disabled={!ok} icon={Pencil} onClick={go}>Rename</Button></>}>
+      <Field label={label}>
+        <Input autoFocus value={name} maxLength={180} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && ok) go(); }}
+          onFocus={(e) => e.target.setSelectionRange(0, e.target.value.replace(/\.[^.]{1,10}$/, '').length)} /* the name, not its type */ />
+      </Field>
+      <ErrorText error={err} />
+    </Modal>
+  );
+}
+
+/** Moves the open folder, with everything in it, into another folder or year this client has. */
+function MoveFolder({ companyId, all, at, onClose, onDone }: { companyId: string; all: Doc[]; at: { fy: string; path: string }; onClose: () => void; onDone: (to: Place2) => void }) {
+  const [fy, setFy] = useState(at.fy);
+  const parent = at.path.split('/').slice(0, -1).join('/');
+  // Not into itself or its own folders, and not where it already is.
+  const folders = foldersIn(all, fy).filter((f) => fy !== at.fy || (f !== at.path && !f.startsWith(`${at.path}/`)));
+  const [dest, setDest] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>();
+  const same = fy === at.fy && dest === parent;
+  const move = async () => {
+    setBusy(true); setErr(undefined);
+    try {
+      const r = await api<{ fy: string; path: string }>(`/companies/${companyId}/folders/move`, { body: { fy: at.fy, path: at.path, to_fy: fy, to_path: dest } });
+      onDone({ fy: r.fy, path: r.path });
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const name = at.path.split('/').pop();
+  return (
+    <Modal title={`Move the folder “${name}”`} description="Everything in it moves too, inner folders included. The move is recorded in the audit trail." onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} disabled={same} icon={FolderInput} onClick={move}>Move</Button></>}>
+      <div className="space-y-4">
+        <Field label="Financial year">
+          <Select value={fy} onChange={(e) => { setFy(e.target.value); setDest(''); }}>{[...new Set([...fyOptions(), ...all.map((d) => d.fy), fy])].sort().reverse().map((f) => <option key={f} value={f}>FY {f}</option>)}</Select>
+        </Field>
+        <Field label="Move into" hint={same ? 'It is already here.' : `It becomes FY ${fy} / ${label(join(dest, name ?? ''))}.`}>
+          <Select value={dest} onChange={(e) => setDest(e.target.value)}>
+            <option value="">Straight in FY {fy}</option>
+            {folders.map((f) => <option key={f} value={f}>{label(f)}</option>)}
+          </Select>
+        </Field>
+        <ErrorText error={err} />
+      </div>
+    </Modal>
   );
 }
 
