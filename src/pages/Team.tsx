@@ -8,7 +8,7 @@ import {
 } from '../components/ui';
 import type { StaffUser } from './Clients';
 import { ChangePassword } from '../components/ChangePassword';
-import { EditLogin, type Login } from '../components/LoginTools';
+import { EditLogin, SetPassword, type Login } from '../components/LoginTools';
 
 const ROLE_TONE = { director: 'ink', manager: 'brand', employee: 'slate' } as const;
 
@@ -20,6 +20,7 @@ export function Team() {
   const [adding, setAdding] = useState(false);
   const [pw, setPw] = useState(false);
   const [editing, setEditing] = useState<Login | null>(null);
+  const [settingPassword, setSettingPassword] = useState<StaffUser | null>(null);
   const toggle = async (s: StaffUser) => {
     const disabling = s.status === 'active';
     const ok = await confirm({
@@ -52,6 +53,7 @@ export function Team() {
                 <Td><StatusBadge status={s.status} /></Td>
                 <Td className="text-right whitespace-nowrap">
                   {u.role === 'director' && <Button size="sm" variant="ghost" onClick={() => setEditing({ ...s, username: s.username ?? null })}>Edit</Button>}
+                  {u.role === 'director' && s.id !== u.id && <Button size="sm" variant="ghost" onClick={() => setSettingPassword(s)}>Set password</Button>}
                   {u.role === 'director' && s.id !== u.id && <Button size="sm" variant={s.status === 'active' ? 'danger' : 'secondary'} onClick={() => toggle(s)}>{s.status === 'active' ? 'Disable' : 'Enable'}</Button>}
                 </Td>
               </tr>
@@ -61,6 +63,7 @@ export function Team() {
       </Card>
       {adding && <AddStaff onClose={() => setAdding(false)} onDone={() => { setAdding(false); reload(); }} />}
       {editing && <EditLogin login={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload(); }} />}
+      {settingPassword && <SetPassword who={settingPassword} onClose={() => setSettingPassword(null)} />}
       {pw && <ChangePassword onClose={() => setPw(false)} />}
     </>
   );

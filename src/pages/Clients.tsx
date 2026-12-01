@@ -13,7 +13,7 @@ import {
 } from '../components/ui';
 import { TaskForm, TaskTable, type TaskRow } from './Tasks';
 import { CONSTITUTIONS, constitutionOf, type Constitution } from '../constitution';
-import { EditLogin, GiveGroupAccess, useToggleLogin, type Login } from '../components/LoginTools';
+import { EditLogin, GiveGroupAccess, SetPassword, useToggleLogin, type Login } from '../components/LoginTools';
 
 interface Company {
   id: string; legal_name: string; pan: string | null; gstin: string | null; tally_name: string | null; group_id: string;
@@ -400,32 +400,11 @@ function StaffCompany() {
       {newTask && <TaskForm companyId={c.id} onClose={() => setNewTask(false)} onDone={() => { setNewTask(false); reloadTasks(); setTab('tasks'); }} />}
       {editingGst && <GstEditor companyId={c.id} gstins={gstinsOf(c)} onClose={() => setEditingGst(false)} onDone={() => { setEditingGst(false); reload(); }} />}
       {addContact && <AddContact groupId={c.group_id} onClose={() => setAddContact(false)} onDone={() => { setAddContact(false); reload(); }} />}
-      {settingPassword && <SetClientPassword contact={settingPassword} onClose={() => setSettingPassword(null)} />}
+      {settingPassword && <SetPassword who={settingPassword} onClose={() => setSettingPassword(null)} />}
       {editingLogin && <EditLogin login={editingLogin} onClose={() => setEditingLogin(null)} onDone={() => { setEditingLogin(null); reload(); }} />}
       {changingGroup && <ChangeGroup company={c} onClose={() => setChangingGroup(false)} onDone={() => { setChangingGroup(false); reload(); }} />}
       {givingAccess && <GiveGroupAccess groupId={c.group_id} already={data.contacts.map((p) => p.id)} onClose={() => setGivingAccess(false)} onDone={() => { setGivingAccess(false); reload(); }} />}
     </>
-  );
-}
-
-/** The firm sets or resets a client's password; the client is signed out of every device. */
-function SetClientPassword({ contact, onClose }: { contact: { id: string; name: string }; onClose: () => void }) {
-  const toast = useToast();
-  const [password, setPassword] = useState('');
-  const [err, setErr] = useState<unknown>();
-  const [busy, setBusy] = useState(false);
-  const save = async () => {
-    setBusy(true); setErr(undefined);
-    try { await api(`/users/${contact.id}/password`, { body: { password } }); toast(`New password set for ${contact.name}.`); onClose(); } catch (e) { setErr(e); } finally { setBusy(false); }
-  };
-  return (
-    <Modal title={`Set password for ${contact.name}`} description="Share it with the client privately. They are signed out of every device." onClose={onClose}
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!password}>Set password</Button></>}>
-      <div className="space-y-4">
-        <Field label="New password" hint="At least 12 characters, letters and numbers"><Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
-        <ErrorText error={err} />
-      </div>
-    </Modal>
   );
 }
 

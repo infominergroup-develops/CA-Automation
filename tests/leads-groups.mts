@@ -21,7 +21,7 @@ for (const c of await db.listCollections()) await db.recursiveDelete(c);
 await ensureSettingDefaults();
 await ensureCategories();
 const PW = 'correct horse 99';
-await createStaffUser({ role: 'director', name: 'Krishna', email: 'k@firm.test', mobile: '9000000001', password: PW });
+const dirId = await createStaffUser({ role: 'director', name: 'Krishna', email: 'k@firm.test', mobile: '9000000001', password: PW });
 const mgrId = await createStaffUser({ role: 'manager', name: 'Ambrish', email: 'a@firm.test', mobile: '9000000002', password: PW });
 const empId = await createStaffUser({ role: 'employee', name: 'Deepak', email: 'd@firm.test', mobile: '9000000003', password: PW });
 const emp2Id = await createStaffUser({ role: 'employee', name: 'Vivek', email: 'v@firm.test', mobile: '9000000004', password: PW });
@@ -130,6 +130,24 @@ try {
   check('Vivek loses the page at once', (await emp2.get('/api/leads')).status === 403);
   const la = (await db.collection(C.audit).where('object_type', '==', 'lead').get()).size;
   check('lead changes are audited', la >= 4, la);
+
+  /* ---------- Directors set anyone's password ---------- */
+  const NEW = 'deepak reset pass 7';
+  check('manager cannot set a staff password', (await mgr.post(`/api/users/${empId}/password`, { password: NEW })).status === 404);
+  check('employee cannot set passwords', (await emp.post(`/api/users/${emp2Id}/password`, { password: NEW })).status === 403);
+  check('nobody resets their own here', (await dir.post(`/api/users/${dirId}/password`, { password: NEW })).status === 400);
+  check('weak password refused', (await dir.post(`/api/users/${empId}/password`, { password: 'short' })).status === 400);
+  check('director sets an employee password', (await dir.post(`/api/users/${empId}/password`, { password: NEW })).status === 200);
+  check('the employee is signed out at once', (await emp.get('/api/leads')).status === 401);
+  check('old password no longer works', (await browser().login('staff', 'd@firm.test', PW)).status === 401);
+  check('new password works', (await browser().login('staff', 'd@firm.test', NEW)).data?.signedIn === true);
+  check('director sets a manager password', (await dir.post(`/api/users/${mgrId}/password`, { password: 'ambrish reset 77' })).status === 200);
+  check('director sets a client password', (await dir.post(`/api/users/${a.data.userId}/password`, { password: 'raj reset pass 88' })).status === 200);
+  const mgr2 = browser();
+  await mgr2.login('staff', 'a@firm.test', 'ambrish reset 77');
+  check('manager still sets their client\'s password', (await mgr2.post(`/api/users/${a.data.userId}/password`, { password: 'raj again pass 99' })).status === 200);
+  const resets = (await db.collection(C.audit).where('action', '==', 'user.password_set').get()).size;
+  check('each reset is audited', resets === 4, resets);
 } finally {
   server.close();
 }

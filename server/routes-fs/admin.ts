@@ -297,11 +297,14 @@ adminRouter.post('/clients/:groupId/users', requireRole('director', 'manager'), 
   res.status(201).json({ id: userId, username });
 }));
 
-/** Sets or resets a client's sign-in password (clients use one while OTP is off). Signs them out everywhere. */
+/**
+ * Sets or resets someone's sign-in password and signs them out everywhere: directors for any staff or client login,
+ * managers for their clients' logins. Nobody resets their own here; that needs the current password (/me/password).
+ */
 adminRouter.post('/users/:id/password', requireRole('director', 'manager'), h(async (req, res) => {
   const { password } = parse(z.object({ password: z.string().max(200) }), req.body);
+  if (req.params.id === req.user!.id) throw new HttpError(400, 'Change your own password from your account menu; it asks for the current one.');
   const target = await manageableLogin(req.user!, String(req.params.id));
-  if (target.role !== 'client') throw new HttpError(404, 'Not found.');
   const problem = passwordProblem(password);
   if (problem) throw new HttpError(400, problem);
   await updatePassword(target.id, password);

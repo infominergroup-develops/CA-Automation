@@ -102,7 +102,7 @@ try {
   check('an employee cannot reset a client password', (await emp0.post(`/api/users/${userId}/password`, { password: 'newclient123' })).status === 403);
   check('a manager sees a client they do not manage', (await mgr.get('/api/companies')).data.some((c: any) => c.id === companyId));
   check('weak reset refused', (await dir.post(`/api/users/${userId}/password`, { password: 'short' })).status === 400);
-  check('cannot set a staff password this way', (await dir.post(`/api/users/${(await dir.get('/api/auth/me')).data.user.id}/password`, { password: 'newclient123' })).status === 404);
+  check('cannot reset own password this way', (await dir.post(`/api/users/${(await dir.get('/api/auth/me')).data.user.id}/password`, { password: 'newclient123' })).status === 400);
   check('director resets the client password', (await dir.post(`/api/users/${userId}/password`, { password: 'newclient123' })).status === 200);
   check('reset signs the client out', (await cli.get('/api/auth/me')).data.user === null);
   check('old password no longer works', (await browser().login('client', '9876543210', 'clientpass123')).status === 401);
