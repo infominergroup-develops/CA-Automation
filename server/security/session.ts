@@ -17,6 +17,8 @@ export interface SessionUser {
   monitoring_notice_ack_at: string | null;
   /** Set by the Firestore server only: the Leads page level (see server/routes-fs/leads.ts). */
   leads?: 'view' | 'edit' | 'manage' | null;
+  /** Set by the Firestore server only: may keep the Masters (directors, and managers given them). */
+  masters?: boolean;
 }
 
 declare global {

@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { FolderPlus, Pencil, Plus, Search, Trash2, Users, X } from 'lucide-react';
+import { Briefcase, FolderPlus, IdCard, ListChecks, Pencil, Plus, Search, ShieldCheck, Trash2, UserCheck, Users, X, type LucideIcon } from 'lucide-react';
 import { api } from '../api';
 import { useUser, type Rights } from '../auth';
 import { groupIfOther } from './Clients';
 import {
-  Badge, Button, Card, Chip, EmptyState, ErrorText, Field, Input, LoadingRows, PageHeader, Select, Table, Tabs, Td, useConfirm, useLoad, useToast,
+  Badge, Button, Card, EmptyState, ErrorText, Field, Input, LoadingRows, PageHeader, Select, Table, Td, useConfirm, useLoad, useToast,
 } from '../components/ui';
 
 interface Client { id: string; legal_name: string; group_name: string; work_types: string[] }
@@ -14,9 +14,25 @@ interface ClientSet { id: string; name: string; company_ids: string[]; member_id
 interface Staff { id: string; name: string; role: string; status: string; client_ids?: string[]; designation_id?: string | null; all_clients?: boolean }
 interface Designation { id: string; name: string }
 
-/** Directors see every master; managers only the task names, which they keep too. */
+type Section = 'work' | 'tasks' | 'groups' | 'staff' | 'titles' | 'rights';
+const SECTIONS: { group: string; items: { id: Section; label: string; hint: string; icon: LucideIcon }[] }[] = [
+  { group: 'Work', items: [
+    { id: 'work', label: 'Work types', hint: 'What we do for each client', icon: Briefcase },
+    { id: 'tasks', label: 'Task names', hint: 'Offered when adding tasks', icon: ListChecks },
+  ] },
+  { group: 'Staff', items: [
+    { id: 'staff', label: 'Client access', hint: 'Which clients each person sees', icon: UserCheck },
+    { id: 'groups', label: 'Client sets', hint: 'Bundles of clients for staff', icon: FolderPlus },
+    { id: 'titles', label: 'Designations', hint: 'Job titles', icon: IdCard },
+  ] },
+  { group: 'Permissions', items: [
+    { id: 'rights', label: 'Roles & rights', hint: 'Roles, file rights, Masters', icon: ShieldCheck },
+  ] },
+];
+
+/** Directors, and managers given the Masters, see every master; other managers only the task names, which they keep too. */
 export function ClientMaster() {
-  return useUser().role === 'director' ? <DirectorMasters /> : (
+  return useUser().masters ? <AllMasters /> : (
     <>
       <PageHeader title="Masters" subtitle="Task names to pick from when scheduling work and when employees add their own tasks." />
       <TaskNames />
@@ -24,10 +40,10 @@ export function ClientMaster() {
   );
 }
 
-/** Director's masters: what work we do for each client, which staff see which clients, staff designations, and roles and file rights. */
-function DirectorMasters() {
+/** The masters, one section at a time, picked from a side list (a row of buttons on a phone). */
+function AllMasters() {
   const [params, setParams] = useSearchParams();
-  const tab = (params.get('tab') ?? 'work') as 'work' | 'tasks' | 'groups' | 'staff' | 'titles' | 'rights';
+  const tab = (params.get('tab') ?? 'work') as Section;
   const [clients, e1, reloadClients] = useLoad(() => api<Client[]>('/companies'));
   const [types, e2, reloadTypes] = useLoad(() => api<WorkType[]>('/work-types'));
   const [sets, e3, reloadSets] = useLoad(() => api<ClientSet[]>('/client-sets'));
@@ -35,25 +51,43 @@ function DirectorMasters() {
   const [titles, e5, reloadTitles] = useLoad(() => api<Designation[]>('/designations'));
   const team = (staff ?? []).filter((s) => s.status === 'active' && (s.role === 'employee' || s.role === 'manager'));
   const ready = clients && types && sets && staff && titles;
+  const count: Partial<Record<Section, number>> = { work: types?.length, groups: sets?.length, titles: titles?.length };
   return (
     <>
-      <PageHeader title="Masters" subtitle="What we do for each client, which staff see which clients, and each person's designation. Managers see every client unless you limit them under Client access; employees see their ticks plus their own tasks and clients they added." />
+      <PageHeader title="Masters" subtitle="The lists and permissions the rest of the portal uses." />
       <ErrorText error={e1 || e2 || e3 || e4 || e5} />
-      <Tabs value={tab} onChange={(t) => setParams({ tab: t }, { replace: true })} items={[
-        { value: 'work', label: 'Work types' },
-        { value: 'tasks', label: 'Task names' },
-        { value: 'groups', label: 'Client groups', count: sets?.length },
-        { value: 'staff', label: 'Client access' },
-        { value: 'titles', label: 'Designations', count: titles?.length },
-        { value: 'rights', label: 'Roles & rights' },
-      ]} />
-      {!ready ? <LoadingRows rows={6} />
-        : tab === 'work' ? <WorkTypes clients={clients} types={types} onChange={() => { reloadClients(); reloadTypes(); }} />
-          : tab === 'tasks' ? <TaskNames />
-          : tab === 'groups' ? <Groups clients={clients} sets={sets} team={team} onChange={reloadSets} />
-            : tab === 'staff' ? <EmployeeAccess clients={clients} sets={sets} staff={staff.filter((s) => (s.role === 'employee' || s.role === 'manager') && s.status === 'active')} onChange={reloadStaff} />
-              : tab === 'titles' ? <Designations titles={titles} staff={staff.filter((s) => s.status === 'active')} onChange={() => { reloadTitles(); reloadStaff(); }} />
-                : <RolesAndRights onChange={reloadStaff} />}
+      <div className="grid lg:grid-cols-[15rem_1fr] gap-6 items-start">
+        <nav aria-label="Masters" className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:gap-5 lg:overflow-visible lg:sticky lg:top-4">
+          {SECTIONS.map((g) => (
+            <div key={g.group} className="contents lg:block">
+              <div className="hidden lg:block px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">{g.group}</div>
+              {g.items.map((i) => {
+                const on = i.id === tab;
+                return (
+                  <button key={i.id} type="button" aria-current={on ? 'page' : undefined} onClick={() => setParams({ tab: i.id }, { replace: true })}
+                    className={`shrink-0 lg:w-full flex items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors ${on ? 'bg-white ring-1 ring-brand-200 shadow-card' : 'hover:bg-ink/[0.04]'}`}>
+                    <span className={`grid place-items-center size-8 rounded-lg shrink-0 ${on ? 'bg-brand-50 text-brand-700' : 'bg-ink/[0.04] text-slate-500'}`}><i.icon className="size-4" aria-hidden /></span>
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-2 text-sm font-semibold text-ink whitespace-nowrap">{i.label}
+                        {count[i.id] !== undefined && <span className="text-xs font-normal text-slate-400 tabular-nums">{count[i.id]}</span>}</span>
+                      <span className="hidden lg:block text-xs text-slate-500 truncate">{i.hint}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+        <div className="min-w-0">
+          {!ready ? <LoadingRows rows={6} />
+            : tab === 'work' ? <WorkTypes clients={clients} types={types} onChange={() => { reloadClients(); reloadTypes(); }} />
+              : tab === 'tasks' ? <TaskNames />
+                : tab === 'groups' ? <Groups clients={clients} sets={sets} team={team} onChange={reloadSets} />
+                  : tab === 'staff' ? <EmployeeAccess clients={clients} sets={sets} staff={team} onChange={reloadStaff} />
+                    : tab === 'titles' ? <Designations titles={titles} staff={staff.filter((s) => s.status === 'active')} onChange={() => { reloadTitles(); reloadStaff(); }} />
+                      : <RolesAndRights onChange={reloadStaff} />}
+        </div>
+      </div>
     </>
   );
 }
@@ -120,39 +154,46 @@ function WorkTypes({ clients, types, onChange }: { clients: Client[]; types: Wor
   };
   const shown = clients.filter((c) => `${c.legal_name} ${c.group_name}`.toLowerCase().includes(q.toLowerCase()));
   return (
-    <div className="space-y-6">
-      <Card title="Kinds of work" description="Tick these for each client below. The Clients page can then be filtered by them.">
-        <div className="flex flex-wrap gap-2">
-          {types.map((t) => (
-            <span key={t.id} className="inline-flex items-center gap-1 rounded-full bg-ink/[0.05] pl-3.5 pr-1 h-8 text-[13px] font-medium text-ink">
-              {t.name}
-              <button type="button" aria-label={`Remove ${t.name}`} onClick={() => remove(t)} className="grid place-items-center size-6 rounded-full text-slate-400 hover:bg-white hover:text-red-600"><X className="size-3.5" aria-hidden /></button>
-            </span>
+    <Card title="Work types" description="Tick what we do for each client. The Clients page can then be filtered by it." padded={false}
+      actions={<SearchBox value={q} onChange={setQ} label="Search clients" />}>
+      <div className="px-5 py-4 border-b border-line flex flex-wrap items-center gap-2">
+        {types.map((t) => (
+          <span key={t.id} className="inline-flex items-center gap-1 rounded-full bg-ink/[0.05] pl-3 pr-1 h-7 text-xs font-medium text-ink">
+            {t.name}
+            <button type="button" aria-label={`Remove ${t.name}`} onClick={() => remove(t)} className="grid place-items-center size-5 rounded-full text-slate-400 hover:bg-white hover:text-red-600"><X className="size-3" aria-hidden /></button>
+          </span>
+        ))}
+        <span className="inline-flex gap-1.5">
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="Add a kind of work" aria-label="New kind of work" className="h-8! w-44! text-xs!"
+            onKeyDown={(e) => { if (e.key === 'Enter' && name.trim().length >= 2) add(); }} />
+          <Button size="sm" variant="secondary" icon={Plus} disabled={name.trim().length < 2} onClick={add}>Add</Button>
+        </span>
+      </div>
+      {err !== undefined && <div className="px-5 pt-3"><ErrorText error={err} /></div>}
+      {!shown.length ? <EmptyState icon={Users} title={q ? 'Nothing matches' : 'No clients yet'} /> : (
+        <Table head={['Client', ...types.map((t) => <span key={t.id} className="block text-center">{t.name}</span>)]}>
+          {shown.map((c) => (
+            <tr key={c.id} className="hover:bg-slate-50/70">
+              <Td className="min-w-52"><div className="font-semibold text-ink">{c.legal_name}</div>{groupIfOther(c) && <div className="text-xs text-slate-500">{groupIfOther(c)}</div>}</Td>
+              {types.map((t) => (
+                <Td key={t.id} className="text-center">
+                  <input type="checkbox" className="size-4 accent-brand-500" aria-label={`${t.name} for ${c.legal_name}`} checked={current(c).includes(t.id)} onChange={() => toggle(c, t.id)} />
+                </Td>
+              ))}
+            </tr>
           ))}
-        </div>
-        <div className="flex gap-2 mt-4 max-w-md">
-          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="e.g. Valuation" aria-label="New kind of work" onKeyDown={(e) => { if (e.key === 'Enter' && name.trim().length >= 2) add(); }} />
-          <Button icon={Plus} disabled={name.trim().length < 2} onClick={add}>Add</Button>
-        </div>
-        <ErrorText error={err} />
-      </Card>
-      <Card title="Clients" padded={false} actions={
-        <div className="relative">
-          <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search clients" aria-label="Search clients" className="pl-9 w-56! h-9!" />
-        </div>
-      }>
-        {!shown.length ? <EmptyState icon={Users} title="No clients" /> : (
-          <Table head={['Client', 'Work we do for them']}>
-            {shown.map((c) => (
-              <tr key={c.id}>
-                <Td><div className="font-semibold text-ink">{c.legal_name}</div>{groupIfOther(c) && <div className="text-xs text-slate-500">{groupIfOther(c)}</div>}</Td>
-                <Td><div className="flex flex-wrap gap-1.5">{types.map((t) => <Chip key={t.id} selected={current(c).includes(t.id)} onToggle={() => toggle(c, t.id)}>{t.name}</Chip>)}</div></Td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Card>
+        </Table>
+      )}
+    </Card>
+  );
+}
+
+/** The search box used across the masters. */
+function SearchBox({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+  return (
+    <div className="relative">
+      <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
+      <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={label} aria-label={label} className="pl-9 w-56! h-9!" />
     </div>
   );
 }
@@ -165,12 +206,12 @@ function Groups({ clients, sets, team, onChange }: { clients: Client[]; sets: Cl
   const [err, setErr] = useState<unknown>();
   const create = async () => {
     setErr(undefined);
-    try { const s = await api<ClientSet>('/client-sets', { body: { name: name.trim() } }); setName(''); toast(`Group ${s.name} created`); setOpenId(s.id); onChange(); } catch (e) { setErr(e); }
+    try { const s = await api<ClientSet>('/client-sets', { body: { name: name.trim() } }); setName(''); toast(`Set ${s.name} created`); setOpenId(s.id); onChange(); } catch (e) { setErr(e); }
   };
   const open = sets.find((s) => s.id === openId);
   return (
     <div className="grid lg:grid-cols-[18rem_1fr] gap-6 items-start">
-      <Card title="Groups" padded={false}>
+      <Card title="Client sets" description="A set of clients given to chosen staff." padded={false}>
         <ul className="divide-y divide-line">
           {sets.map((s) => (
             <li key={s.id}>
@@ -182,18 +223,18 @@ function Groups({ clients, sets, team, onChange }: { clients: Client[]; sets: Cl
           ))}
         </ul>
         <div className="p-4 border-t border-line space-y-2">
-          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="e.g. Audit clients – North" aria-label="New group name" />
-          <Button icon={FolderPlus} className="w-full" disabled={name.trim().length < 2} onClick={create}>New group</Button>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="e.g. Audit clients – North" aria-label="New set name" />
+          <Button icon={FolderPlus} className="w-full" disabled={name.trim().length < 2} onClick={create}>New set</Button>
           <ErrorText error={err} />
         </div>
       </Card>
       {open ? <GroupEditor key={open.id} set={open} clients={clients} team={team} onSaved={onChange}
         onDelete={async () => {
-          if (await confirm({ title: `Delete ${open.name}?`, body: 'Its staff lose the access this group gave them. Clients and documents are not affected.', confirmLabel: 'Delete group', danger: true })) {
-            await api(`/client-sets/${open.id}`, { method: 'DELETE' }).then(() => { toast('Group deleted'); setOpenId(null); onChange(); }, (e) => toast((e as Error).message, 'error'));
+          if (await confirm({ title: `Delete ${open.name}?`, body: 'Its staff lose the access this set gave them. Clients and documents are not affected.', confirmLabel: 'Delete set', danger: true })) {
+            await api(`/client-sets/${open.id}`, { method: 'DELETE' }).then(() => { toast('Set deleted'); setOpenId(null); onChange(); }, (e) => toast((e as Error).message, 'error'));
           }
         }} />
-        : <Card><EmptyState icon={Users} title="No group chosen">Create a group, tick its clients, then tick the staff who should see them.</EmptyState></Card>}
+        : <Card><EmptyState icon={Users} title="No set chosen">Create a set, tick its clients, then tick the staff who should see them.</EmptyState></Card>}
     </div>
   );
 }
@@ -213,35 +254,53 @@ function GroupEditor({ set, clients, team, onSaved, onDelete }: { set: ClientSet
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
-    <Card title={set.name} description="Ticked staff see every ticked client, with their usual rights. Employees still cannot delete, move or change files."
-      actions={<Button variant="ghost" icon={Trash2} onClick={onDelete}>Delete group</Button>}>
+    <Card title={set.name} description="Ticked staff see every ticked client, with their usual file rights."
+      actions={<Button variant="ghost" icon={Trash2} onClick={onDelete}>Delete set</Button>}>
       <div className="space-y-6">
-        <Field label="Group name"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} /></Field>
-        <div><h3 className="text-sm font-semibold text-ink mb-2">Clients in this group</h3>
+        <Field label="Set name"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} /></Field>
+        <div><h3 className="text-sm font-semibold text-ink mb-2">Clients in this set</h3>
           <PickList label="clients" items={clients.map((c) => ({ id: c.id, name: c.legal_name, hint: groupIfOther(c) }))} picked={picked} onChange={setPicked} /></div>
         <div><h3 className="text-sm font-semibold text-ink mb-2">Staff who get these clients</h3>
           <PickList label="staff" items={team.map((s) => ({ id: s.id, name: s.name, hint: s.role }))} picked={members} onChange={setMembers} /></div>
         <ErrorText error={err} />
-        <div className="flex justify-end"><Button busy={busy} onClick={save} disabled={name.trim().length < 2}>Save group</Button></div>
+        <div className="flex justify-end"><Button busy={busy} onClick={save} disabled={name.trim().length < 2}>Save set</Button></div>
       </div>
     </Card>
   );
 }
 
 function EmployeeAccess({ clients, sets, staff, onChange }: { clients: Client[]; sets: ClientSet[]; staff: Staff[]; onChange: () => void }) {
-  const [who, setWho] = useState(staff[0]?.id ?? '');
+  const me = useUser();
+  const [who, setWho] = useState(staff.find((s) => s.id !== me.id)?.id ?? '');
+  const [q, setQ] = useState('');
   const person = staff.find((s) => s.id === who);
+  const sees = (s: Staff) => (s.role === 'manager' && s.all_clients !== false ? 'Every client' : `${s.client_ids?.length ?? 0} ticked`);
+  const shown = staff.filter((s) => s.name.toLowerCase().includes(q.toLowerCase()));
+  if (!staff.length) return <Card><EmptyState icon={Users} title="No employees or managers yet" /></Card>;
   return (
-    <Card title="Clients each employee and manager can see" description="Tick clients for one person. They also see clients from their groups, clients they added or manage, and clients they have an open task for. Managers see every client until you limit them here.">
-      {!staff.length ? <EmptyState icon={Users} title="No employees or managers yet" /> : (
-        <div className="space-y-4">
-          <Field label="Employee or manager">
-            <Select value={who} onChange={(e) => setWho(e.target.value)}>{staff.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}</Select>
-          </Field>
-          {person && <EmployeeTicks key={person.id} person={person} clients={clients} sets={sets} onSaved={onChange} />}
-        </div>
-      )}
-    </Card>
+    <div className="grid lg:grid-cols-[18rem_1fr] gap-6 items-start">
+      <Card title="People" padded={false}>
+        <div className="px-4 pb-3"><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search staff" aria-label="Search staff" className="h-9!" /></div>
+        <ul className="divide-y divide-line max-h-[32rem] overflow-y-auto">
+          {shown.map((s) => (
+            <li key={s.id}>
+              <button type="button" onClick={() => setWho(s.id)} aria-current={s.id === who ? 'true' : undefined}
+                className={`w-full text-left px-5 py-2.5 hover:bg-slate-50 ${s.id === who ? 'bg-brand-50/60' : ''}`}>
+                <div className="text-sm font-semibold text-ink">{s.name}{s.id === me.id && <span className="text-xs font-normal text-slate-400"> (you)</span>}</div>
+                <div className="text-xs text-slate-500">{title(s.role)} · {sees(s)}</div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Card>
+      {person ? (
+        <Card title={person.name} description="They also see clients from their sets, clients they manage or added, and clients of their open tasks.">
+          {person.id === me.id && me.role !== 'director'
+            ? <p className="text-sm text-slate-500">Ask a director to change your own access.</p>
+            : <div className="space-y-4"><EmployeeTicks key={person.id} person={person} clients={clients} sets={sets} onSaved={onChange} /></div>}
+        </Card>
+      ) : <Card><EmptyState icon={Users} title="Pick a person">Choose someone on the left to tick the clients they see.</EmptyState></Card>}
+    </div>
   );
 }
 
@@ -263,7 +322,7 @@ function EmployeeTicks({ person, clients, sets, onSaved }: { person: Staff; clie
   return (
     <>
       {!!viaGroups.length && (
-        <p className="text-sm text-slate-600">Also through groups: {viaGroups.map((s) => <Badge key={s.id} tone="brand">{s.name}</Badge>)}</p>
+        <p className="text-sm text-slate-600">Also through sets: {viaGroups.map((s) => <Badge key={s.id} tone="brand">{s.name}</Badge>)}</p>
       )}
       {manager && (
         <label className="flex items-start gap-3 cursor-pointer">
@@ -351,10 +410,15 @@ function Designations({ titles, staff, onChange }: { titles: Designation[]; staf
   );
 }
 
-interface Person { id: string; name: string; role: string; status: string; email: string | null; username: string | null; group_name: string | null; rights: Rights; custom: boolean }
+interface Person { id: string; name: string; role: string; status: string; email: string | null; username: string | null; group_name: string | null; rights: Rights; custom: boolean; masters?: boolean }
 const RIGHT_LABEL: Record<keyof Rights, string> = {
   view: 'View', edit: 'Review', move: 'Move files', moveFolder: 'Move folders', renameFile: 'Rename files', renameFolder: 'Rename folders',
   download: 'Download', downloadFolder: 'Download folders', delete: 'Delete files', deleteFolder: 'Delete folders',
+};
+const RIGHT_MEANS: Record<keyof Rights, string> = {
+  view: 'Open files in the portal.', edit: 'Accept a file, or ask the client to upload it again.', move: 'Move files to another year or folder.',
+  moveFolder: 'Move a folder with everything in it.', renameFile: 'Change a file\u2019s name.', renameFolder: 'Change a folder\u2019s name.',
+  download: 'Save a copy of a file.', downloadFolder: 'Save a whole folder as one .zip.', delete: 'Remove a file.', deleteFolder: 'Remove a folder with every file in it.',
 };
 const STAFF_RIGHTS = ['view', 'edit', 'move', 'moveFolder', 'renameFile', 'renameFolder', 'download', 'downloadFolder', 'delete', 'deleteFolder'] as const;
 const CLIENT_RIGHTS = ['view', 'download', 'downloadFolder', 'delete'] as const;
@@ -367,7 +431,7 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
   const confirm = useConfirm();
   const [people, loadErr, reload] = useLoad(() => api<Person[]>('/rights'));
   const [q, setQ] = useState('');
-  const [show, setShow] = useState<'all' | 'staff' | 'client'>('all');
+  const [show, setShow] = useState<'staff' | 'client'>('staff');
   const [err, setErr] = useState<unknown>();
   // Ticks show at once and saves go one after another, so quick clicks never undo one another.
   const [ticked, setTicked] = useState<Record<string, Rights>>({});
@@ -391,6 +455,8 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
     setTicked(latest.current);
     save(() => api(`/users/${p.id}/rights`, { method: 'PUT', body: { rights: next } }));
   };
+  const giveMasters = (p: Person, on: boolean) => save(async () => { await api(`/users/${p.id}/masters`, { method: 'PUT', body: { on } }); onChange(); },
+    on ? `${p.name} can now keep the Masters` : `${p.name} no longer keeps the Masters`);
   const reset = (p: Person) => { forget(p.id); save(() => api(`/users/${p.id}/rights`, { method: 'PUT', body: { rights: null } }), `${p.name} is back to the ${p.role} default`); };
   const setRole = async (p: Person, role: string) => {
     if (await confirm({ title: `Make ${p.name} a ${role}?`, body: `Their file rights go back to the ${role} default. ${role === 'director' ? 'A director can do everything, including deleting files and changing other people\u2019s roles.' : ''}`, confirmLabel: `Make ${role}` })) {
@@ -413,55 +479,70 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
   const resetCell = (p: Person) => (
     <Td className="text-right whitespace-nowrap">{p.custom && <Button size="sm" variant="ghost" onClick={() => reset(p)}>Back to default</Button>}</Td>
   );
+  const director = me.role === 'director';
+  const segment = (v: typeof show, label: string, n: number) => (
+    <button type="button" aria-pressed={show === v} onClick={() => setShow(v)}
+      className={`h-8 px-3.5 rounded-full text-sm font-medium ${show === v ? 'bg-white text-ink shadow-card ring-1 ring-ink/[0.06]' : 'text-slate-600 hover:text-ink'}`}>
+      {label} <span className="text-xs text-slate-400 tabular-nums">{n}</span>
+    </button>
+  );
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-56 max-w-md">
-          <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name, client, email or role" aria-label="Search people" className="pl-9" />
-        </div>
-        <Select value={show} onChange={(e) => setShow(e.target.value as typeof show)} aria-label="Show" className="w-44">
-          <option value="all">Staff and clients</option>
-          <option value="staff">Staff only</option>
-          <option value="client">Client logins only</option>
-        </Select>
+    <Card title="Roles & rights" padded={false}
+      description={show === 'staff' ? 'Everyone can upload and make folders. Directors always have every right.' : 'What each client login may do with its own company\u2019s files. Clients never move or rename.'}
+      actions={<SearchBox value={q} onChange={setQ} label="Search name, client or email" />}>
+      <div className="px-5 pb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex gap-1 rounded-full bg-ink/[0.05] p-1">{segment('staff', 'Staff', staff.length)}{segment('client', 'Client logins', clients.length)}</div>
+        <details className="text-sm text-slate-600">
+          <summary className="cursor-pointer select-none font-medium text-brand-700">What each right means</summary>
+          <dl className="mt-2 grid sm:grid-cols-2 gap-x-6 gap-y-1 text-xs max-w-2xl">
+            {(show === 'staff' ? STAFF_RIGHTS : CLIENT_RIGHTS).map((r) => (
+              <div key={r} className="flex gap-2"><dt className="font-semibold text-ink shrink-0">{r === 'delete' && show === 'client' ? 'Delete own uploads' : RIGHT_LABEL[r]}</dt>
+                <dd>{r === 'delete' && show === 'client' ? 'Remove files they uploaded, within 24 hours.' : RIGHT_MEANS[r]}</dd></div>
+            ))}
+            {show === 'staff' && <div className="flex gap-2"><dt className="font-semibold text-ink shrink-0">Masters</dt><dd>A manager may keep these Masters. Only directors give it.</dd></div>}
+          </dl>
+        </details>
       </div>
-      <ErrorText error={err} />
-      {show !== 'client' && <Card title="Staff" padded={false}
-        description="Change someone's role, and tick what they may do with client files. View = open files in the portal; Review = accept a file or ask the client to re-upload it; Move files = move them to another year or folder; Move folders = move a folder with everything in it; Rename files / folders = change their names; Download = save a copy; Download folders = save a whole folder as one .zip; Delete files = remove a file; Delete folders = remove a folder with every file in it. Everyone can upload and make folders. Directors always have every right.">
-        {!staff.length ? <EmptyState icon={Users} title="Nothing matches" /> : (
-        <Table head={['Name', 'Role', ...STAFF_RIGHTS.map((r) => RIGHT_LABEL[r]), '']}>
-          {staff.map((p) => (
-            <tr key={p.id}>
-              <Td><div className="font-semibold text-ink">{p.name}{p.id === me.id && <span className="text-xs font-normal text-slate-400"> (you)</span>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
-              <Td>
-                <Select value={p.role} disabled={p.id === me.id} onChange={(e) => setRole(p, e.target.value)} aria-label={`Role for ${p.name}`} className="w-36">
-                  {['director', 'manager', 'employee'].map((r) => <option key={r} value={r}>{title(r)}</option>)}
-                </Select>
-              </Td>
-              {STAFF_RIGHTS.map((r) => box(p, r, p.role === 'director'))}
+      {err !== undefined && <div className="px-5 pb-3"><ErrorText error={err} /></div>}
+      {show === 'staff' ? (!staff.length ? <EmptyState icon={Users} title="Nothing matches" /> : (
+        <Table head={['Name', 'Role', <span key="m" className="block text-center">Masters</span>, ...STAFF_RIGHTS.map((r) => <span key={r} title={RIGHT_MEANS[r]} className="block text-center">{RIGHT_LABEL[r]}</span>), '']}>
+          {staff.map((p) => {
+            const self = p.id === me.id;
+            return (
+              <tr key={p.id} className="hover:bg-slate-50/70">
+                <Td><div className="font-semibold text-ink whitespace-nowrap">{p.name}{self && <span className="text-xs font-normal text-slate-400"> (you)</span>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
+                <Td>
+                  {director && !self ? (
+                    <Select value={p.role} onChange={(e) => setRole(p, e.target.value)} aria-label={`Role for ${p.name}`} className="w-36! min-w-36">
+                      {['director', 'manager', 'employee'].map((r) => <option key={r} value={r}>{title(r)}</option>)}
+                    </Select>
+                  ) : <Badge tone={p.role === 'director' ? 'ink' : p.role === 'manager' ? 'brand' : 'slate'}>{title(p.role)}</Badge>}
+                </Td>
+                <Td className="text-center">
+                  {p.role === 'employee' ? <span className="text-slate-300">—</span> : (
+                    <input type="checkbox" className="size-4 accent-brand-500 disabled:opacity-40" aria-label={`Masters for ${p.name}`}
+                      checked={!!p.masters} disabled={!director || p.role === 'director'} onChange={(e) => giveMasters(p, e.target.checked)} />
+                  )}
+                </Td>
+                {STAFF_RIGHTS.map((r) => box(p, r, p.role === 'director' || (self && !director)))}
+                {resetCell(p)}
+              </tr>
+            );
+          })}
+        </Table>
+      )) : (!clients.length ? <EmptyState icon={Users} title={q ? 'Nothing matches' : 'No client logins yet'} /> : (
+        <Table head={['Name', 'Client', ...CLIENT_RIGHTS.map((r) => <span key={r} className="block text-center">{r === 'delete' ? 'Delete own uploads' : RIGHT_LABEL[r]}</span>), '']}>
+          {clients.map((p) => (
+            <tr key={p.id} className="hover:bg-slate-50/70">
+              <Td><div className="font-semibold text-ink">{p.name}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
+              <Td className="text-slate-600">{p.group_name}</Td>
+              {CLIENT_RIGHTS.map((r) => box(p, r))}
               {resetCell(p)}
             </tr>
           ))}
         </Table>
-        )}
-      </Card>}
-      {show !== 'staff' && <Card title="Client logins" padded={false}
-        description="What each client login may do with their own company's files. Delete lets them remove files they uploaded themselves, within 24 hours. Clients never move or rename.">
-        {!clients.length ? <EmptyState icon={Users} title={q ? 'Nothing matches' : 'No client logins yet'} /> : (
-          <Table head={['Name', 'Client', ...CLIENT_RIGHTS.map((r) => (r === 'delete' ? 'Delete own uploads' : RIGHT_LABEL[r])), '']}>
-            {clients.map((p) => (
-              <tr key={p.id}>
-                <Td><div className="font-semibold text-ink">{p.name}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
-                <Td className="text-slate-600">{p.group_name}</Td>
-                {CLIENT_RIGHTS.map((r) => box(p, r))}
-                {resetCell(p)}
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Card>}
-    </div>
+      ))}
+    </Card>
   );
 }
 

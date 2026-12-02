@@ -16,7 +16,7 @@ const ROLE_RIGHTS: Record<Role, Rights> = {
 };
 
 export interface Me {
-  user: { id: string; role: Role; name: string; email: string | null; mobile: string | null; rights?: Rights; leads?: 'view' | 'edit' | 'manage' | null } | null;
+  user: { id: string; role: Role; name: string; email: string | null; mobile: string | null; rights?: Rights; leads?: 'view' | 'edit' | 'manage' | null; masters?: boolean } | null;
   needsConsent?: boolean;
   needsMonitoringAck?: boolean;
   noticeVersion?: string;

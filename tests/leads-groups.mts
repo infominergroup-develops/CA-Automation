@@ -131,6 +131,34 @@ try {
   const la = (await db.collection(C.audit).where('object_type', '==', 'lead').get()).size;
   check('lead changes are audited', la >= 4, la);
 
+  /* ---------- Masters given to a manager ---------- */
+  check('me: director keeps the Masters', (await dir.get('/api/auth/me')).data.user.masters === true);
+  check('me: manager does not by default', (await mgr.get('/api/auth/me')).data.user.masters === false);
+  check('manager without Masters cannot read rights', (await mgr.get('/api/rights')).status === 403);
+  check('manager without Masters cannot add designations', (await mgr.post('/api/designations', { name: 'Senior Accountant' })).status === 403);
+  check('only managers can be given the Masters', (await dir.put(`/api/users/${empId}/masters`, { on: true })).status === 400);
+  check('manager cannot give themselves the Masters', (await mgr.put(`/api/users/${mgrId}/masters`, { on: true })).status === 403);
+  check('director gives Ambrish the Masters', (await dir.put(`/api/users/${mgrId}/masters`, { on: true })).status === 200);
+  check('me says so at once', (await mgr.get('/api/auth/me')).data.user.masters === true);
+  const rightsList = (await mgr.get('/api/rights')).data as { id: string; masters?: boolean }[];
+  check('manager reads rights, with the Masters flag', rightsList.find((p) => p.id === mgrId)?.masters === true, rightsList);
+  check('manager adds a designation', (await mgr.post('/api/designations', { name: 'Senior Accountant' })).status === 201);
+  check('manager adds a work type', (await mgr.post('/api/work-types', { name: 'Valuation' })).status === 201);
+  const empRights = { view: true, edit: false, move: true, moveFolder: false, renameFile: false, renameFolder: false, download: true, downloadFolder: false, delete: false, deleteFolder: false };
+  check('manager changes an employee\'s rights', (await mgr.put(`/api/users/${empId}/rights`, { rights: empRights })).status === 200);
+  check('manager cannot change their own rights', (await mgr.put(`/api/users/${mgrId}/rights`, { rights: { ...empRights, delete: true } })).status === 400);
+  check('manager cannot change their own client access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 400);
+  check('manager sets an employee\'s clients', (await mgr.put(`/api/users/${empId}/clients`, { company_ids: [a.data.companyId] })).status === 200);
+  check('manager still cannot change roles', (await mgr.put(`/api/users/${empId}/role`, { role: 'manager' })).status === 403);
+  check('manager sees client access fields in the staff list', ((await mgr.get('/api/users')).data as { id: string; client_ids?: string[] }[]).find((u) => u.id === empId)?.client_ids?.length === 1);
+  check('director takes the Masters away', (await dir.put(`/api/users/${mgrId}/masters`, { on: false })).status === 200);
+  check('manager loses them at once', (await mgr.get('/api/rights')).status === 403);
+  check('giving and taking is audited', (await db.collection(C.audit).where('action', 'in', ['user.masters_given', 'user.masters_removed']).get()).size === 2);
+  await dir.put(`/api/users/${mgrId}/masters`, { on: true });
+  await dir.put(`/api/users/${mgrId}/role`, { role: 'employee' });
+  check('a role change clears the Masters', !(await getById<UserDoc>(C.users, mgrId))?.masters);
+  await dir.put(`/api/users/${mgrId}/role`, { role: 'manager' });
+
   /* ---------- Directors set anyone's password ---------- */
   const NEW = 'deepak reset pass 7';
   check('manager cannot set a staff password', (await mgr.post(`/api/users/${empId}/password`, { password: NEW })).status === 404);

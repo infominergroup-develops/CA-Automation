@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { zId, zName, zText } from '../shared.ts';
 import { db } from '../firestore/client.ts';
@@ -11,6 +11,11 @@ import { groupsOf } from '../firestore/users.ts';
 /** The client master: work types per client, named client groups given to staff, and clients ticked per employee. */
 export const masterRouter = Router();
 const director = requireRole('director');
+/** Directors, and managers a director gave the Masters to. */
+const masterKeeper = (req: Request, _res: Response, next: NextFunction) =>
+  next(!req.user ? new HttpError(401, 'Please sign in.', 'unauthenticated') : req.user.masters ? undefined : new HttpError(403, 'Only directors, and managers given the Masters, can change this.', 'forbidden'));
+/** Someone given the Masters still cannot widen their own access. */
+const notSelf = (req: Request) => { if (req.params.id === req.user!.id && req.user!.role !== 'director') throw new HttpError(400, 'Ask a director to change your own access.'); };
 
 const DEFAULT_WORK = ['GST', 'Income tax', 'TDS', 'Bookkeeping', 'Audit', 'ROC / MCA', 'Payroll'];
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
@@ -69,7 +74,7 @@ masterRouter.get('/work-types', requireRole('director', 'manager', 'employee'), 
   res.json((await query<WorkTypeDoc>(C.workTypes)).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)));
 }));
 
-masterRouter.post('/work-types', director, h(async (req, res) => {
+masterRouter.post('/work-types', masterKeeper, h(async (req, res) => {
   const { name } = parse(z.object({ name: zName(60).pipe(z.string().min(2)) }), req.body);
   const id = slug(name);
   if (!id) throw new HttpError(400, 'Use letters or numbers in the name.');
@@ -79,7 +84,7 @@ masterRouter.post('/work-types', director, h(async (req, res) => {
   res.status(201).json(doc);
 }));
 
-masterRouter.delete('/work-types/:id', director, h(async (req, res) => {
+masterRouter.delete('/work-types/:id', masterKeeper, h(async (req, res) => {
   const id = String(req.params.id);
   const tagged = await query<CompanyDoc>(C.companies, { where: [['work_types', 'array-contains', id]] });
   const batch = db.batch();
@@ -90,7 +95,7 @@ masterRouter.delete('/work-types/:id', director, h(async (req, res) => {
   res.json({ ok: true });
 }));
 
-masterRouter.put('/companies/:id/work-types', director, h(async (req, res) => {
+masterRouter.put('/companies/:id/work-types', masterKeeper, h(async (req, res) => {
   const { work_types } = parse(z.object({ work_types: z.array(z.string().max(80)).max(50).transform((a) => [...new Set(a)]) }), req.body);
   const known = new Set((await query<WorkTypeDoc>(C.workTypes)).map((w) => w.id));
   if (!work_types.every((w) => known.has(w))) throw new HttpError(400, 'Unknown work type.');
@@ -103,11 +108,11 @@ masterRouter.put('/companies/:id/work-types', director, h(async (req, res) => {
 
 /* ---------- Client groups given to staff ---------- */
 
-masterRouter.get('/client-sets', director, h(async (_req, res) => {
+masterRouter.get('/client-sets', masterKeeper, h(async (_req, res) => {
   res.json((await query<ClientSetDoc>(C.clientSets)).sort((a, b) => a.name.localeCompare(b.name)));
 }));
 
-masterRouter.post('/client-sets', director, h(async (req, res) => {
+masterRouter.post('/client-sets', masterKeeper, h(async (req, res) => {
   const { name } = parse(z.object({ name: zText(80).min(2) }), req.body);
   const doc: ClientSetDoc = { id: newId(), name, company_ids: [], member_ids: [], created_at: now(), created_by: req.user!.id };
   await db.collection(C.clientSets).doc(doc.id).set(doc);
@@ -115,7 +120,7 @@ masterRouter.post('/client-sets', director, h(async (req, res) => {
   res.status(201).json(doc);
 }));
 
-masterRouter.put('/client-sets/:id', director, h(async (req, res) => {
+masterRouter.put('/client-sets/:id', masterKeeper, h(async (req, res) => {
   const b = parse(z.object({ name: zText(80).min(2).optional(), company_ids: ids.optional(), member_ids: ids.optional() }), req.body);
   const ref = db.collection(C.clientSets).doc(String(req.params.id));
   if (!(await ref.get()).exists) throw new HttpError(404, 'Not found.');
@@ -129,7 +134,7 @@ masterRouter.put('/client-sets/:id', director, h(async (req, res) => {
   res.json({ ok: true });
 }));
 
-masterRouter.delete('/client-sets/:id', director, h(async (req, res) => {
+masterRouter.delete('/client-sets/:id', masterKeeper, h(async (req, res) => {
   const ref = db.collection(C.clientSets).doc(String(req.params.id));
   const snap = await ref.get();
   if (!snap.exists) throw new HttpError(404, 'Not found.');
@@ -141,7 +146,8 @@ masterRouter.delete('/client-sets/:id', director, h(async (req, res) => {
 /* ---------- Clients ticked per employee ---------- */
 
 /** Clients ticked for an employee or a manager; for a manager also whether they see every client (`all_clients`). */
-masterRouter.put('/users/:id/clients', director, h(async (req, res) => {
+masterRouter.put('/users/:id/clients', masterKeeper, h(async (req, res) => {
+  notSelf(req);
   const { company_ids, all_clients } = parse(z.object({ company_ids: ids, all_clients: z.boolean().optional() }), req.body);
   const ref = db.collection(C.users).doc(String(req.params.id));
   const u = (await ref.get()).data() as UserDoc | undefined;
@@ -154,7 +160,7 @@ masterRouter.put('/users/:id/clients', director, h(async (req, res) => {
 
 /* ---------- Designations ---------- */
 
-masterRouter.get('/designations', director, h(async (_req, res) => {
+masterRouter.get('/designations', masterKeeper, h(async (_req, res) => {
   res.json((await query<DesignationDoc>(C.designations)).sort((a, b) => a.name.localeCompare(b.name)));
 }));
 
@@ -163,7 +169,7 @@ async function assertNewName(name: string, exceptId?: string) {
   if (taken) throw new HttpError(409, `There is already a designation called ${name}.`);
 }
 
-masterRouter.post('/designations', director, h(async (req, res) => {
+masterRouter.post('/designations', masterKeeper, h(async (req, res) => {
   const { name } = parse(z.object({ name: zName(60).pipe(z.string().min(2)) }), req.body);
   await assertNewName(name);
   const doc: DesignationDoc = { id: newId(), name, created_at: now() };
@@ -172,7 +178,7 @@ masterRouter.post('/designations', director, h(async (req, res) => {
   res.status(201).json(doc);
 }));
 
-masterRouter.put('/designations/:id', director, h(async (req, res) => {
+masterRouter.put('/designations/:id', masterKeeper, h(async (req, res) => {
   const { name } = parse(z.object({ name: zName(60).pipe(z.string().min(2)) }), req.body);
   const ref = db.collection(C.designations).doc(String(req.params.id));
   const old = (await ref.get()).data() as DesignationDoc | undefined;
@@ -183,7 +189,7 @@ masterRouter.put('/designations/:id', director, h(async (req, res) => {
   res.json({ ok: true });
 }));
 
-masterRouter.delete('/designations/:id', director, h(async (req, res) => {
+masterRouter.delete('/designations/:id', masterKeeper, h(async (req, res) => {
   const ref = db.collection(C.designations).doc(String(req.params.id));
   const old = (await ref.get()).data() as DesignationDoc | undefined;
   if (!old) throw new HttpError(404, 'Not found.');
@@ -197,7 +203,7 @@ masterRouter.delete('/designations/:id', director, h(async (req, res) => {
 }));
 
 /** Give a staff member a designation, or change or clear it. */
-masterRouter.put('/users/:id/designation', director, h(async (req, res) => {
+masterRouter.put('/users/:id/designation', masterKeeper, h(async (req, res) => {
   const { designation_id } = parse(z.object({ designation_id: zId.nullable() }), req.body);
   const ref = db.collection(C.users).doc(String(req.params.id));
   const u = (await ref.get()).data() as UserDoc | undefined;
@@ -211,18 +217,30 @@ masterRouter.put('/users/:id/designation', director, h(async (req, res) => {
 /* ---------- Roles and file rights ---------- */
 
 /** Everyone who signs in, with their role and file rights (custom = the director changed them from the role's default). */
-masterRouter.get('/rights', director, h(async (_req, res) => {
+masterRouter.get('/rights', masterKeeper, h(async (_req, res) => {
   const [users, groups] = await Promise.all([query<UserDoc>(C.users), query<ClientGroupDoc>(C.clientGroups)]);
   const group = new Map(groups.map((g) => [g.id, g.name]));
   res.json(users.sort((a, b) => a.name.localeCompare(b.name)).map((u) => ({
     id: u.id, name: u.name, role: u.role, status: u.status, email: u.email, username: u.username ?? null,
     group_name: u.role === 'client' ? groupsOf(u).map((g) => group.get(g) ?? '').filter(Boolean).join(', ') : null,
-    rights: rightsOf(u), custom: u.role !== 'director' && !!u.rights,
+    rights: rightsOf(u), custom: u.role !== 'director' && !!u.rights, masters: u.role === 'director' || (u.role === 'manager' && !!u.masters),
   })));
 }));
 
+/** A director gives a manager the Masters, or takes them away. Takes effect on the manager's next click. */
+masterRouter.put('/users/:id/masters', director, h(async (req, res) => {
+  const { on } = parse(z.object({ on: z.boolean() }), req.body);
+  const ref = db.collection(C.users).doc(String(req.params.id));
+  const u = (await ref.get()).data() as UserDoc | undefined;
+  if (!u || u.role !== 'manager') throw new HttpError(400, 'The Masters can be given to managers; directors always have them.');
+  await ref.update({ masters: on, updated_at: now() });
+  await auditReq(req, { action: on ? 'user.masters_given' : 'user.masters_removed', objectType: 'user', objectId: ref.id, details: { name: u.name } });
+  res.json({ ok: true });
+}));
+
 /** Sets a person's file rights, or `null` to go back to their role's default. Directors always keep every right. */
-masterRouter.put('/users/:id/rights', director, h(async (req, res) => {
+masterRouter.put('/users/:id/rights', masterKeeper, h(async (req, res) => {
+  notSelf(req);
   const rights = parse(z.object({ rights: z.object(Object.fromEntries(RIGHTS.map((r) => [r, z.boolean()])) as Record<(typeof RIGHTS)[number], z.ZodBoolean>).nullable() }), req.body).rights;
   const ref = db.collection(C.users).doc(String(req.params.id));
   const u = (await ref.get()).data() as UserDoc | undefined;
@@ -243,7 +261,7 @@ masterRouter.put('/users/:id/role', director, h(async (req, res) => {
   if (!u || u.role === 'client') throw new HttpError(404, 'Not found.'); // a client login is not made staff here
   if (u.id === req.user!.id) throw new HttpError(400, 'You cannot change your own role.'); // so there is always a director
   if (u.role === role) return res.json({ ok: true });
-  await ref.update({ role, rights: null, updated_at: now() });
+  await ref.update({ role, rights: null, masters: null, updated_at: now() });
   await auditReq(req, { action: 'user.role_changed', objectType: 'user', objectId: ref.id, details: { from: u.role, to: role } });
   res.json({ ok: true });
 }));

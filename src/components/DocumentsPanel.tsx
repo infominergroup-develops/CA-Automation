@@ -126,11 +126,9 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
 
   return (
     <div className="space-y-6">
-      {canUpload && <UploadZone key={`${fy}|${path}`} companyId={companyId} all={docs ?? []} at={{ fy, path }} onDone={reload} />}
-
       {!can.view ? (
         <Card title="Documents">
-          <EmptyState icon={FolderOpen} title="Viewing files is turned off for you">{canUpload ? 'You can still upload files above. ' : ''}Ask a director if you need to see them.</EmptyState>
+          <EmptyState icon={FolderOpen} title="Viewing files is turned off for you">{canUpload ? 'You can still upload files below. ' : ''}Ask a director if you need to see them.</EmptyState>
         </Card>
       ) : (
       <Card title="Documents" description={u.role === 'employee' ? `All files of clients you work on. You can ${sayList(['upload', 'view', can.download && 'download', can.edit && 'review', can.move && 'move', can.delete && 'delete'])} them.` : `${docs?.length ?? '–'} files`} padded={false}
@@ -217,7 +215,7 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
             {!!files.length && !!tiles.length && <p className="px-5 pb-2 text-[13px] font-semibold text-slate-500">{path ? 'Files in this folder' : 'Files in this year'}</p>}
             {!files.length && !tiles.length && (
               <EmptyState icon={FolderOpen} title={q ? 'No matching documents' : !fy ? 'No files yet' : 'This folder is empty'}>
-                {q ? 'Try a different search.' : canUpload ? `Upload files or a whole folder above. They are encrypted as soon as they arrive.${fy ? ' An empty folder is not kept: it stays once a file is in it.' : ''}` : ''}
+                {q ? 'Try a different search.' : canUpload ? `Upload files or a whole folder below. They are encrypted as soon as they arrive.${fy ? ' An empty folder is not kept: it stays once a file is in it.' : ''}` : ''}
               </EmptyState>
             )}
             {!!files.length && (
@@ -262,6 +260,8 @@ export function DocumentsPanel({ companyId, canUpload = true }: { companyId: str
         )}
       </Card>
       )}
+      {/* Folders first; the upload box below them uploads into whichever folder is open. */}
+      {canUpload && <UploadZone key={`${fy}|${path}`} companyId={companyId} all={docs ?? []} at={{ fy, path }} onDone={reload} />}
       {viewing !== null && files[viewing] && (
         <FileViewer docs={files} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} onDownload={can.download ? get : undefined} />
       )}

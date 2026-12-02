@@ -119,6 +119,8 @@ export interface UserDoc {
   /** Managers: false once the director limits them to chosen clients (absent = every client). */
   all_clients?: boolean;
   designation_id?: string | null;
+  /** Managers: the director gave them the Masters (work types, client access, designations, file rights). */
+  masters?: boolean | null;
   /** Employees: what they may do on the Leads page, as a director or manager shared it (absent = no access). */
   leads?: LeadAccess | null;
   /** What the person signs in with; unique. Email and mobile are contact details that several logins may share. */
