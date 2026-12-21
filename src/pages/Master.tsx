@@ -419,7 +419,7 @@ const RIGHT_MEANS: Record<keyof Rights, string> = {
 };
 const STAFF_RIGHTS = ['view', 'edit', 'move', 'moveFolder', 'renameFile', 'renameFolder', 'download', 'downloadFolder', 'delete', 'deleteFolder'] as const;
 const CLIENT_RIGHTS = ['view', 'download', 'downloadFolder', 'delete'] as const;
-const title = (role: string) => role[0].toUpperCase() + role.slice(1);
+const title = (role: string) => (role === 'super_admin' ? 'Super admin' : role[0].toUpperCase() + role.slice(1));
 
 /** The director changes staff roles and ticks what each person, staff or client, may do with files. */
 function RolesAndRights({ onChange }: { onChange: () => void }) {
@@ -454,9 +454,10 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
   };
   const reset = (p: Person) => { forget(p.id); save(() => api(`/users/${p.id}/rights`, { method: 'PUT', body: { rights: null } }), `${p.name} is back to the ${p.role} default`); };
   const setRole = async (p: Person, role: string) => {
-    if (await confirm({ title: `Make ${p.name} a ${role}?`, body: `Their file rights go back to the ${role} default. ${role === 'director' ? 'A director can do everything, including deleting files and changing other people\u2019s roles.' : ''}`, confirmLabel: `Make ${role}` })) {
+    const name = title(role).toLowerCase();
+    if (await confirm({ title: `Make ${p.name} a ${name}?`, body: `Their file rights go back to the ${role === 'super_admin' ? 'director' : name} default. ${role === 'super_admin' ? 'A super admin can do everything a director can, keeps the Masters, approves others\u2019 changes, and can edit or complete any task.' : role === 'director' ? 'A director can do everything, including deleting files and changing other people\u2019s roles.' : ''}`, confirmLabel: `Make ${name}` })) {
       forget(p.id);
-      save(async () => { await api(`/users/${p.id}/role`, { method: 'PUT', body: { role } }); onChange(); }, `${p.name} is now a ${role}`);
+      save(async () => { await api(`/users/${p.id}/role`, { method: 'PUT', body: { role } }); onChange(); }, `${p.name} is now a ${name}`);
     }
   };
   if (!people) return loadErr ? <ErrorText error={loadErr} /> : <LoadingRows rows={6} />;
@@ -495,7 +496,7 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
               <div key={r} className="flex gap-2"><dt className="font-semibold text-ink shrink-0">{r === 'delete' && show === 'client' ? 'Delete own uploads' : RIGHT_LABEL[r]}</dt>
                 <dd>{r === 'delete' && show === 'client' ? 'Remove files they uploaded, within 24 hours.' : RIGHT_MEANS[r]}</dd></div>
             ))}
-            {show === 'staff' && <div className="flex gap-2"><dt className="font-semibold text-ink shrink-0">Super admin</dt><dd>Keeps the Masters and approves others&rsquo; changes. Set only by the firm&rsquo;s IT, not from this page.</dd></div>}
+            {show === 'staff' && <div className="flex gap-2"><dt className="font-semibold text-ink shrink-0">Super admin</dt><dd>A director who also keeps the Masters, approves others&rsquo; changes, and can edit or complete any task. Only a super admin gives this role.</dd></div>}
           </dl>
         </details>
       </div>
@@ -506,13 +507,13 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
             const self = p.id === me.id;
             return (
               <tr key={p.id} className="hover:bg-slate-50/70">
-                <Td><div className="font-semibold text-ink whitespace-nowrap">{p.name}{self && <span className="text-xs font-normal text-slate-400"> (you)</span>}{p.super_admin && <> <Badge tone="brand">Super admin</Badge></>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
+                <Td><div className="font-semibold text-ink whitespace-nowrap">{p.name}{self && <span className="text-xs font-normal text-slate-400"> (you)</span>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
                 <Td>
-                  {canSetRole && !self ? (
-                    <Select value={p.role} onChange={(e) => setRole(p, e.target.value)} aria-label={`Role for ${p.name}`} className="w-36! min-w-36">
-                      {['director', 'manager', 'employee'].map((r) => <option key={r} value={r}>{title(r)}</option>)}
+                  {canSetRole && !self && (superAdmin || !p.super_admin) ? (
+                    <Select value={p.super_admin ? 'super_admin' : p.role} onChange={(e) => setRole(p, e.target.value)} aria-label={`Role for ${p.name}`} className="w-36! min-w-36">
+                      {[...(superAdmin ? ['super_admin'] : []), 'director', 'manager', 'employee'].map((r) => <option key={r} value={r}>{title(r)}</option>)}
                     </Select>
-                  ) : <Badge tone={p.role === 'director' ? 'ink' : p.role === 'manager' ? 'brand' : 'slate'}>{title(p.role)}</Badge>}
+                  ) : <Badge tone={p.super_admin ? 'blue' : p.role === 'director' ? 'ink' : p.role === 'manager' ? 'brand' : 'slate'}>{title(p.super_admin ? 'super_admin' : p.role)}</Badge>}
                 </Td>
                 {STAFF_RIGHTS.map((r) => box(p, r, p.role === 'director' || (self && !superAdmin)))}
                 {resetCell(p)}

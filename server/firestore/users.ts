@@ -31,6 +31,24 @@ export async function findUserByIdentifier(identifier: string): Promise<UserDoc 
 // Firebase accounts are email-based; new ones get an internal address so contact emails can repeat. No mail is sent to it.
 const authEmailFor = (id: string) => `${id}@accounts.portal.invalid`;
 
+/**
+ * The first super admins. While nobody is one, the active staff login with each email in SUPER_ADMIN_EMAILS becomes a
+ * super admin (a director with the Masters and approvals). From then on super admins give the role in the portal, so a
+ * login made later with one of these emails gains nothing. An email on more than one staff login is skipped.
+ */
+export async function ensureSuperAdmins(emails: string[]): Promise<{ made: string[]; skipped: number }> {
+  if (!emails.length || (await queryOne<UserDoc>(C.users, { where: [['super_admin', '==', true]] }))) return { made: [], skipped: 0 };
+  const made: string[] = [];
+  let skipped = 0;
+  for (const email of emails) {
+    const staff = (await query<UserDoc>(C.users, { where: [['email', '==', email]] })).filter((u) => u.role !== 'client' && u.status === 'active');
+    if (staff.length !== 1) { skipped++; continue; }
+    await db.collection(C.users).doc(staff[0].id).update({ super_admin: true, role: 'director', rights: null, updated_at: now() });
+    made.push(staff[0].id);
+  }
+  return { made, skipped };
+}
+
 /** A free username made from a name or email, such as ravi.mehta or ravi.mehta2 (the transaction still checks). */
 export async function freeUsername(base: string): Promise<string> {
   const root = base.toLowerCase().split('@')[0].replace(/[^a-z0-9._-]+/g, '.').replace(/^[._-]+|[._-]+$/g, '').slice(0, 32);

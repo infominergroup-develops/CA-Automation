@@ -286,17 +286,25 @@ masterRouter.put('/users/:id/rights', gated('master.user_rights', ASK, async (re
   } };
 }));
 
-/** Changes a staff member's role. Their file rights go back to the new role's default. Directors ask; a super admin decides. */
+/** A staff member's role, with super admin shown as a role of its own (stored as a director with the flag). */
+const roleOf = (u: UserDoc) => (u.super_admin ? 'super_admin' : u.role);
+const ROLE_NAME: Record<string, string> = { super_admin: 'super admin', director: 'director', manager: 'manager', employee: 'employee' };
+
+/**
+ * Changes a staff member's role. Their file rights go back to the new role's default. Directors ask; a super admin
+ * decides. Only a super admin gives or takes the Super admin role, which is every director power and the Masters.
+ */
 masterRouter.put('/users/:id/role', gated('master.user_role', ['director'], async (req) => {
-  const { role } = parse(z.object({ role: z.enum(['director', 'manager', 'employee']) }), req.body);
+  const { role } = parse(z.object({ role: z.enum(['super_admin', 'director', 'manager', 'employee']) }), req.body);
   const ref = db.collection(C.users).doc(String(req.params.id));
   const u = (await ref.get()).data() as UserDoc | undefined;
   if (!u || u.role === 'client') throw new HttpError(404, 'Not found.'); // a client login is not made staff here
-  if (u.id === req.user!.id) throw new HttpError(400, 'You cannot change your own role.'); // so there is always a director
-  if (u.role === role) throw new HttpError(400, `${u.name} is already a ${role}.`);
-  return { label: `Change ${u.name}'s role from ${u.role} to ${role}`, commit: async () => {
-    await ref.update({ role, rights: null, updated_at: now() });
-    await auditReq(req, { action: 'user.role_changed', objectType: 'user', objectId: ref.id, details: { from: u.role, to: role } });
+  if (u.id === req.user!.id) throw new HttpError(400, 'You cannot change your own role.'); // so there is always a super admin
+  if ((role === 'super_admin' || u.super_admin) && !req.user!.super_admin) throw new HttpError(403, 'Only a super admin can give or take the Super admin role.', 'forbidden');
+  if (roleOf(u) === role) throw new HttpError(400, `${u.name} is already a ${ROLE_NAME[role]}.`);
+  return { label: `Change ${u.name}'s role from ${ROLE_NAME[roleOf(u)]} to ${ROLE_NAME[role]}`, commit: async () => {
+    await ref.update({ role: role === 'super_admin' ? 'director' : role, super_admin: role === 'super_admin', rights: null, updated_at: now() });
+    await auditReq(req, { action: 'user.role_changed', objectType: 'user', objectId: ref.id, details: { from: roleOf(u), to: role } });
     return { ok: true };
   } };
 }));

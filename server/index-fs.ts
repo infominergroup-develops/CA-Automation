@@ -1,7 +1,4 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { loadSecretsIntoEnv } from './firestore/secrets.ts';
+import { loadSecretsIntoEnv, useKeyFromEnv } from './firestore/secrets.ts';
 
 /**
  * Entry point for the Firestore-backed server. Loads secrets (Secret Manager in production), then the app.
@@ -9,17 +6,7 @@ import { loadSecretsIntoEnv } from './firestore/secrets.ts';
  * Run: npm run start:fs
  */
 
-// Hosts outside Google Cloud (e.g. DigitalOcean) pass the service-account key as base64 in an env var.
-// Google's libraries read credentials from a file, so write it to a private temp file before any client starts.
-const keyB64 = process.env.GOOGLE_CREDENTIALS_BASE64;
-if (keyB64 && !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-  const json = Buffer.from(keyB64, 'base64').toString('utf8');
-  try { JSON.parse(json); } catch { throw new Error('GOOGLE_CREDENTIALS_BASE64 must be a base64-encoded service-account key (JSON).'); }
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gcp-')), 'key.json');
-  fs.writeFileSync(file, json, { mode: 0o600 });
-  process.env.GOOGLE_APPLICATION_CREDENTIALS = file;
-}
-
+useKeyFromEnv();
 await loadSecretsIntoEnv();
 const { config } = await import('./config.ts');
 const { createApp } = await import('./firestore/app.ts');
@@ -35,6 +22,10 @@ await ensureWorkTypes();
 const { ensureUsernames } = await import('./firestore/users.ts');
 const named = await ensureUsernames(); // logins made before usernames get one, made from their email
 if (named) console.log(`Usernames given to ${named} existing login${named > 1 ? 's' : ''}.`);
+const { ensureSuperAdmins } = await import('./firestore/users.ts');
+const supers = await ensureSuperAdmins(config.superAdminEmails);
+for (const id of supers.made) await audit({ action: 'user.super_admin_given', objectType: 'user', objectId: id, details: { by: 'SUPER_ADMIN_EMAILS' } });
+if (supers.skipped) console.warn(`SUPER_ADMIN_EMAILS: ${supers.skipped} email(s) skipped: not exactly one active staff login has them.`);
 const { tidyNames } = await import('./firestore/names.ts');
 const tidied = await tidyNames(); // names entered before they were tidied on entry: "RAVI KUMAR" -> "Ravi Kumar"
 if (tidied) await audit({ action: 'names.tidied', objectType: 'name', details: { count: tidied } });
