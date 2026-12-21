@@ -14,6 +14,7 @@ import { timeRouter } from '../routes-fs/time.ts';
 import { masterRouter } from '../routes-fs/master.ts';
 import { schedulesRouter } from '../routes-fs/schedules.ts';
 import { faqRouter } from '../routes-fs/faq.ts';
+import { leadsRouter } from '../routes-fs/leads.ts';
 import { FirebaseAuthError } from './firebase-auth.ts';
 import { csrfGuard, HttpError, loadSession, requireAuth, requireConsent } from './http.ts';
 
@@ -58,7 +59,7 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api', privacyRouter); // reachable before consent, so clients can read the notice and give consent
   app.use('/api', requireAuth, requireConsent);
-  app.use('/api', adminRouter, documentsRouter, tasksRouter, timeRouter, dashboardRouter, masterRouter, schedulesRouter, faqRouter);
+  app.use('/api', adminRouter, documentsRouter, tasksRouter, timeRouter, dashboardRouter, masterRouter, schedulesRouter, faqRouter, leadsRouter);
 
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found.')));
 

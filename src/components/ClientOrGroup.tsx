@@ -22,16 +22,14 @@ export function ClientOrGroup({ value, groups, companies, onChange, groupHint }:
   const group = value.for === 'group';
   return (
     <>
-      {!!groups.length && (
-        <Field label="For">
-          <Select value={value.for} onChange={(e) => onChange({ for: e.target.value, company_id: '', group_id: '' })}>
-            <option value="client">One client</option>
-            <option value="group">A whole client group</option>
-          </Select>
-        </Field>
-      )}
+      <Field label="For">
+        <Select value={value.for} onChange={(e) => onChange({ for: e.target.value, company_id: '', group_id: '' })}>
+          <option value="client">One client</option>
+          <option value="group">A whole client group</option>
+        </Select>
+      </Field>
       {group ? (
-        <Field label="Client group" hint={groupHint}>
+        <Field label="Client group" hint={groups.length ? groupHint : 'No client group has two or more firms yet. Open a client and use “Change group” to put an owner’s firms in one group.'}>
           <Select value={value.group_id} onChange={(e) => onChange({ ...value, group_id: e.target.value })}>
             <option value="">Choose a group</option>
             {groups.map((g) => <option key={g.id} value={g.id}>{g.name} · {g.count} clients</option>)}

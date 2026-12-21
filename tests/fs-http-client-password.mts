@@ -29,6 +29,7 @@ await ensureCategories();
 await (await import('../server/routes-fs/master.ts')).ensureWorkTypes();
 const PW = 'correct horse 99';
 const dirId = await createStaffUser({ role: 'director', name: 'Krishna', email: 'k@firm.test', mobile: '9000000001', password: PW });
+await db.collection(C.users).doc(dirId).update({ super_admin: true }); // keeps the Masters (scripts/set-super-admin.ts)
 const mgrId = await createStaffUser({ role: 'manager', name: 'Ambrish', email: 'a@firm.test', mobile: '9000000002', password: PW });
 const empId = await createStaffUser({ role: 'employee', name: 'Deepak', email: 'd@firm.test', mobile: '9000000003', password: PW });
 const emp2Id = await createStaffUser({ role: 'employee', name: 'Vivek', email: 'v@firm.test', mobile: '9000000004', password: PW });
@@ -102,7 +103,7 @@ try {
   check('an employee cannot reset a client password', (await emp0.post(`/api/users/${userId}/password`, { password: 'newclient123' })).status === 403);
   check('a manager sees a client they do not manage', (await mgr.get('/api/companies')).data.some((c: any) => c.id === companyId));
   check('weak reset refused', (await dir.post(`/api/users/${userId}/password`, { password: 'short' })).status === 400);
-  check('cannot set a staff password this way', (await dir.post(`/api/users/${(await dir.get('/api/auth/me')).data.user.id}/password`, { password: 'newclient123' })).status === 404);
+  check('cannot reset own password this way', (await dir.post(`/api/users/${(await dir.get('/api/auth/me')).data.user.id}/password`, { password: 'newclient123' })).status === 400);
   check('director resets the client password', (await dir.post(`/api/users/${userId}/password`, { password: 'newclient123' })).status === 200);
   check('reset signs the client out', (await cli.get('/api/auth/me')).data.user === null);
   check('old password no longer works', (await browser().login('client', '9876543210', 'clientpass123')).status === 401);
@@ -201,7 +202,8 @@ try {
   // Client master: work types, client groups given to staff, clients ticked per employee (director only)
   const wt = (await dir.get('/api/work-types')).data as { id: string; name: string }[];
   check('starting work types are there', wt.some((w) => w.name === 'GST') && wt.some((w) => w.name === 'Audit'), wt);
-  check('manager cannot change the master', (await mgr.post('/api/work-types', { name: 'Valuation' })).status === 403 && (await mgr.post('/api/client-sets', { name: 'X team' })).status === 403);
+  check('a manager\'s master changes wait for a super admin', (await mgr.post('/api/work-types', { name: 'Valuation' })).status === 202 && (await mgr.post('/api/client-sets', { name: 'X team' })).status === 202
+    && (await dir.get('/api/client-sets')).data.length === 0);
   check('director adds a work type', (await dir.post('/api/work-types', { name: 'Valuation' })).status === 201);
   check('duplicate work type refused', (await dir.post('/api/work-types', { name: 'valuation' })).status === 409);
   check('director tags a client', (await dir.put(`/api/companies/${gupta}/work-types`, { work_types: ['gst', 'valuation'] })).status === 200);
@@ -229,7 +231,7 @@ try {
 
   // Designation master: the director makes titles and gives or changes each person's.
   const title = (id: string) => (dir.get('/api/users') as Promise<any>).then((r) => r.data.find((x: any) => x.id === id)?.designation);
-  check('only the director manages designations', (await mgr.post('/api/designations', { name: 'Partner' })).status === 403 && (await emp.get('/api/designations')).status === 403);
+  check('a manager asks; employees cannot see designations', (await mgr.post('/api/designations', { name: 'Partner' })).status === 202 && (await emp.get('/api/designations')).status === 403);
   const senior = await dir.post('/api/designations', { name: 'Senior Accountant' });
   const article = await dir.post('/api/designations', { name: 'Article Assistant' });
   check('director adds designations', senior.status === 201 && article.status === 201);
@@ -247,7 +249,8 @@ try {
   // Roles and file rights, set by the director per person.
   const R = (view: boolean, edit: boolean, download: boolean, del: boolean, folders = false, move = edit) => ({ view, edit, move, moveFolder: move, renameFile: move, renameFolder: move, download, downloadFolder: download, delete: del, deleteFolder: folders });
   const tdoc = theirs.data[0].id, dl = `/api/documents/${tdoc}/download`;
-  check('only the director sees and sets rights', (await mgr.get('/api/rights')).status === 403 && (await mgr.put(`/api/users/${empId}/rights`, { rights: R(true, true, true, true) })).status === 403);
+  check('a manager sees rights and only asks to set them', (await mgr.get('/api/rights')).status === 200 && (await mgr.put(`/api/users/${empId}/rights`, { rights: R(true, true, true, true) })).status === 202
+    && (await emp.get('/api/rights')).status === 403);
   const people = (await dir.get('/api/rights')).data as any[];
   const directorId = people.find((p) => p.role === 'director').id;
   check('rights start at the role defaults', people.find((p) => p.id === empId).rights.edit === false && people.find((p) => p.id === mgrId).rights.delete === false
@@ -352,7 +355,7 @@ try {
     && !(await seesJoshi()) && (await mgr.get(J)).status === 404);
   check('...keeps the clients they manage', ((await mgr.get('/api/companies')).data as any[]).some((c) => c.id === gupta));
   check('...and gets the ones ticked for them', (await dir.put(`/api/users/${mgrId}/clients`, { company_ids: [quiet.data.companyId], all_clients: false })).status === 200 && await seesJoshi());
-  check('a manager cannot change their own access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 403);
+  check('a manager cannot change their own access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 400);
   check('every client again', (await dir.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 200 && (await mgr.get(G)).status === 200 && await seesJoshi());
   // Free folders: any depth, and moving into a folder that files from before already show.
   const deep = await plainUp('deep.pdf', { subfolder: 'A/B/C/D/E/F/G/H' });
@@ -409,10 +412,13 @@ try {
   check('editing a removed FAQ is 404', (await dir.put(`/api/faqs/${faq.data.id}`, faqQ)).status === 404);
   check('...and its video went with it', (await emp2.get(vid)).status === 404);
 
-  // --- Task names: directors and managers keep the list
+  // --- Task names: a super admin keeps the list; managers ask
   check('an employee cannot add a task name', (await emp2.post('/api/task-names', { name: 'GSTR-1 filing' })).status === 403);
-  const gstr1 = await mgr.post('/api/task-names', { name: 'GSTR-1 filing' });
-  check('a manager adds a task name', gstr1.status === 201 && gstr1.data.id === 'gstr-1-filing', gstr1.data);
+  const askName = await mgr.post('/api/task-names', { name: 'GSTR-1 filing' });
+  check('a manager asks to add a task name', askName.status === 202, askName.data);
+  check('super admin approves it', (await dir.post(`/api/change-requests/${askName.data.request_id}/decision`, { decision: 'approve' })).status === 200);
+  const gstr1 = { data: ((await mgr.get('/api/task-names')).data as { id: string }[]).find((t) => t.id === 'gstr-1-filing')! };
+  check('a manager adds a task name', gstr1.data?.id === 'gstr-1-filing', gstr1.data);
   check('...once', (await dir.post('/api/task-names', { name: 'gstr 1 filing' })).status === 409);
   check('the team sees the list, its name tidied', ((await emp2.get('/api/task-names')).data as any[]).map((t) => t.name).join() === 'GSTR-1 Filing');
   const T = gstr1.data.id;
@@ -546,7 +552,7 @@ try {
   // --- Names look tidy: a capital first letter, the rest small; abbreviations and initials kept. Constitution asked.
   const caps = await dir.post('/api/clients', { group_name: 'SHARMA GROUP', company: { legal_name: 'BK SHARMA TRADERS PVT LTD', constitution: 'Private limited company' } });
   const sharma = () => dir.get('/api/companies').then((r) => (r.data as any[]).find((c) => c.id === caps.data.companyId));
-  check('client names are tidied when saved', (await sharma())?.legal_name === 'BK Sharma Traders Pvt Ltd' && (await sharma())?.group_name === 'Sharma Group', await sharma());
+  check('client names are tidied when saved', (await sharma())?.legal_name === 'BK Sharma Traders Pvt Ltd' && (await sharma())?.group_name === 'BK Sharma Traders Pvt Ltd', await sharma()); // a new client is its own group, named after it
   check('the constitution is kept', (await sharma())?.constitution === 'Private limited company');
   check('an unknown constitution is refused', (await dir.post('/api/clients', { group_name: 'Zed', company: { legal_name: 'Zed Co', constitution: 'Company' } })).status === 400);
   check('the same name in other capitals is still the same client', (await dir.post('/api/clients', { group_name: 'Another Group', company: { legal_name: 'bk sharma traders pvt ltd' } })).status === 409);

@@ -35,7 +35,7 @@ export async function archiveCompany(c: CompanyDoc, by: string, reason: 'deleted
   batch.delete(db.collection(C.companies).doc(c.id));
   await batch.commit();
 
-  if ((await query<CompanyDoc>(C.companies, { where: [['group_id', '==', c.group_id]], limit: 1 })).length) return;
+  if (await settleGroup(c.group_id)) return;
   // The group is empty now: logins given it lose it; a login with no client left in any of its groups is turned off.
   for (const u of await loginsOfGroup(c.group_id)) {
     if (u.linked) await setExtraGroup(u.id, c.group_id, false);
@@ -45,6 +45,30 @@ export async function archiveCompany(c: CompanyDoc, by: string, reason: 'deleted
       await setUserStatus(u.id, 'disabled');
       await endAllSessions(u.id);
     }
+  }
+}
+
+/**
+ * A client group holds at least two firms. A group left with one firm is just that firm again, so it takes the firm's
+ * name. Returns whether any firm is left in the group.
+ */
+async function settleGroup(groupId: string): Promise<boolean> {
+  const left = await query<CompanyDoc>(C.companies, { where: [['group_id', '==', groupId]], limit: 2 });
+  if (left.length === 1) await db.collection(C.clientGroups).doc(groupId).update({ name: left[0].legal_name });
+  return left.length > 0;
+}
+
+/**
+ * Moves a client into another client group: that group's logins see it, the old group's do not. If the old group is left
+ * empty, its logins come along to the new group, so nobody loses the firm they had.
+ */
+export async function moveCompanyToGroup(c: CompanyDoc, groupId: string): Promise<void> {
+  await db.collection(C.companies).doc(c.id).update({ group_id: groupId });
+  if (await settleGroup(c.group_id)) return;
+  for (const u of await loginsOfGroup(c.group_id)) {
+    const own = u.linked ? u.client_group_id : groupId;
+    const extra = [...new Set((u.extra_group_ids ?? []).map((g) => (g === c.group_id ? groupId : g)))].filter((g) => g !== own);
+    await db.collection(C.users).doc(u.id).update({ client_group_id: own, extra_group_ids: extra, updated_at: now() });
   }
 }
 

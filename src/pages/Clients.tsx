@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Building2, ChevronRight, ClipboardList, FileUp, Plus, Search, Send, Trash2, UserPlus, Users } from 'lucide-react';
-import { api, fmtDate } from '../api';
+import { Building2, ChevronRight, ClipboardList, FileUp, Layers, Plus, Search, Send, Trash2, UserPlus, Users } from 'lucide-react';
+import { api, fmtDate, isPending } from '../api';
 import { useClientPassword, useHasClientMaster, useHasTally, useUser } from '../auth';
 import { DocumentsPanel } from '../components/DocumentsPanel';
 import { GSTIN_RE, stateOf } from '../gst';
@@ -13,7 +13,7 @@ import {
 } from '../components/ui';
 import { TaskForm, TaskTable, type TaskRow } from './Tasks';
 import { CONSTITUTIONS, constitutionOf, type Constitution } from '../constitution';
-import { EditLogin, GiveGroupAccess, useToggleLogin, type Login } from '../components/LoginTools';
+import { EditLogin, GiveGroupAccess, SetPassword, useToggleLogin, type Login } from '../components/LoginTools';
 
 interface Company {
   id: string; legal_name: string; pan: string | null; gstin: string | null; tally_name: string | null; group_id: string;
@@ -44,16 +44,19 @@ export function Clients() {
   const [types] = useLoad(() => (hasMaster ? api<{ id: string; name: string }[]>('/work-types') : Promise.resolve([])));
   const workName = (id: string) => types?.find((t) => t.id === id)?.name ?? id;
   const [importing, setImporting] = useState(false);
+  const [grouping, setGrouping] = useState(false);
   const shown = rows?.filter((c) => `${c.legal_name} ${c.group_name} ${(c.gstins ?? []).join(' ')} ${c.pan ?? ''}`.toLowerCase().includes(q.toLowerCase())
     && (!work || c.work_types?.includes(work)));
   return (
     <>
       <PageHeader title="Clients" subtitle={employee ? 'Clients you added or have an open task for.' : 'Every client company of the firm.'}
         actions={<>
+          {!employee && <Button variant="secondary" icon={Layers} onClick={() => setGrouping(true)}>Make a client group</Button>}
           {!employee && <Button variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>Import from Excel</Button>}
           <Button icon={Plus} onClick={() => setAdding(true)}>New client</Button>
         </>} />
       {importing && <ImportClients onClose={() => { setImporting(false); reload(); }} />}
+      {grouping && <MakeGroup companies={rows ?? []} onClose={() => setGrouping(false)} onDone={() => { setGrouping(false); reload(); }} />}
       <Card padded={false} title={`${rows?.length ?? '–'} companies`} actions={<>
         <div className="relative">
           <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
@@ -123,23 +126,34 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
   const toast = useToast();
   const [staff] = useLoad(() => api<StaffUser[]>('/users'));
   const clientPassword = useClientPassword();
-  const [f, setF] = useState({ group_name: '', legal_name: '', constitution: '', pan: '', gstin: '', tally_name: '', manager_id: '', name: '', mobile: '', email: '', password: '', username: '' });
+  const managerial = u.role === 'director' || u.role === 'manager';
+  // Another firm of an owner who is already a client goes into their group, so their one login opens it too.
+  const [existing] = useLoad(() => (managerial ? api<Company[]>('/companies') : Promise.resolve([] as Company[])));
+  const groups = clientGroups(existing ?? []);
+  const [intoGroup, setIntoGroup] = useState('');
+  const [f, setF] = useState({ legal_name: '', constitution: '', pan: '', gstin: '', tally_name: '', manager_id: '', name: '', mobile: '', email: '', password: '', username: '' });
   const hasMaster = useHasClientMaster();
   const [types] = useLoad(() => (hasMaster ? api<{ id: string; name: string }[]>('/work-types') : Promise.resolve([])));
   const [work, setWork] = useState<string[]>([]);
   // Some clients only have their files kept here; they get a login only when the firm wants to share the portal.
   const [withLogin, setWithLogin] = useState(true);
-  const loginMissing = withLogin && (!f.name || !f.mobile || !f.email || (clientPassword && !f.password));
+  const loginMissing = !intoGroup && withLogin && (!f.name || !f.mobile || !f.email || (clientPassword && !f.password));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>();
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const save = async () => {
     setBusy(true); setErr(undefined);
     try {
+      const company = { legal_name: f.legal_name, constitution: f.constitution || undefined, pan: f.pan, gstin: splitGstins(f.gstin)[0] ?? '', gstins: splitGstins(f.gstin).slice(1), tally_name: f.tally_name || undefined, manager_id: f.manager_id || undefined };
+      if (intoGroup) {
+        await api(`/clients/${intoGroup}/companies`, { body: { ...company, ...(work.length && { work_types: work }) } }).then(
+          () => toast(`${f.legal_name} added to ${groups.find((g) => g.id === intoGroup)?.name}. Its logins open this firm too.`),
+          (e) => { if (!isPending(e)) throw e; toast(e.message, 'info'); });
+        return onDone();
+      }
       const made = await api<{ username: string | null; pending: boolean }>('/clients', {
         body: {
-          group_name: f.group_name || f.legal_name,
-          company: { legal_name: f.legal_name, constitution: f.constitution || undefined, pan: f.pan, gstin: splitGstins(f.gstin)[0] ?? '', gstins: splitGstins(f.gstin).slice(1), tally_name: f.tally_name || undefined, manager_id: f.manager_id || undefined },
+          company,
           ...(withLogin && { contact: { name: f.name, mobile: f.mobile, email: f.email, username: f.username.trim(), ...(clientPassword && { password: f.password }) } }),
           ...(work.length && { work_types: work }),
         },
@@ -158,7 +172,18 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
           <legend className="text-[13px] font-semibold uppercase tracking-wide text-slate-500 mb-3">Company</legend>
           <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Legal name"><Input value={f.legal_name} onChange={set('legal_name')} placeholder="e.g. Sharma Traders Pvt Ltd" /></Field>
-            <Field label="Client group" optional hint="Owner or family group. Defaults to the company name."><Input value={f.group_name} onChange={set('group_name')} /></Field>
+            {managerial && !!groups.length && (
+              <Field label="Client group" hint={intoGroup ? 'The group’s logins open this firm too: no new login is needed.' : 'An owner with several firms? Pick their group so one login opens all of them.'}>
+                <Select value={intoGroup} onChange={(e) => {
+                  // The firm usually has the same relationship manager as the owner's other firms.
+                  setIntoGroup(e.target.value);
+                  setF({ ...f, manager_id: existing?.find((c) => c.group_id === e.target.value && c.manager_id)?.manager_id ?? f.manager_id });
+                }}>
+                  <option value="">None: a client on its own</option>
+                  {groups.map((g) => <option key={g.id} value={g.id}>{g.name} · {g.count} {g.count === 1 ? 'firm' : 'firms'}</option>)}
+                </Select>
+              </Field>
+            )}
             <Field label="Constitution">
               <Select value={f.constitution} onChange={set('constitution')}>
                 <option value="">Choose…</option>
@@ -187,7 +212,7 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
             </div>
           </fieldset>
         )}
-        <fieldset>
+        {!intoGroup && <fieldset>
           <legend className="text-[13px] font-semibold uppercase tracking-wide text-slate-500 mb-3">Client login</legend>
           <label className="flex items-start gap-3 mb-4 cursor-pointer">
             <input type="checkbox" className="mt-0.5 size-4 accent-brand-500" checked={withLogin} onChange={(e) => setWithLogin(e.target.checked)} />
@@ -201,7 +226,96 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
             <Field label="Username" optional hint="Optional. Made from the email when left empty. Email and mobile can be shared with other logins; the username cannot."><Input value={f.username} onChange={set('username')} autoComplete="off" placeholder="e.g. ravi.mehta" /></Field>
             {clientPassword && <Field label="Password" hint="At least 12 characters, letters and numbers. Share it with the client privately."><Input value={f.password} onChange={set('password')} type="password" autoComplete="new-password" /></Field>}
           </div>}
-        </fieldset>
+        </fieldset>}
+        <ErrorText error={err} />
+      </div>
+    </Modal>
+  );
+}
+
+/** Every client group, from the clients list, with how many firms it has. */
+function clientGroups(companies: Company[]) {
+  const by = new Map<string, { id: string; name: string; count: number }>();
+  for (const c of companies) {
+    const g = by.get(c.group_id) ?? { id: c.group_id, name: c.group_name || c.legal_name, count: 0 };
+    g.count++;
+    by.set(c.group_id, g);
+  }
+  return [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Puts a firm under another client group, so that group's login opens it (one login for all of an owner's firms). */
+function ChangeGroup({ company, onClose, onDone }: { company: Company; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [companies] = useLoad(() => api<Company[]>('/companies'));
+  const groups = clientGroups(companies ?? []).filter((g) => g.id !== company.group_id);
+  const [to, setTo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>();
+  const save = async () => {
+    setBusy(true); setErr(undefined);
+    try {
+      await api(`/companies/${company.id}/group`, { method: 'PUT', body: { group_id: to } });
+      toast(`${company.legal_name} is now in ${groups.find((g) => g.id === to)?.name}`);
+      onDone();
+    } catch (e) { if (isPending(e)) { toast((e as Error).message, 'info'); onDone(); } else setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Change ${company.legal_name}'s group`} onClose={onClose}
+      description="Logins of the new group open this firm, so an owner with several firms needs only one login. Logins of the old group no longer see it; if no firm is left in the old group, its logins move to the new group too."
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} disabled={!to} onClick={save}>Move</Button></>}>
+      <div className="space-y-4">
+        <Field label="New client group">
+          <Select value={to} onChange={(e) => setTo(e.target.value)}>
+            <option value="">Choose a group</option>
+            {groups.map((g) => <option key={g.id} value={g.id}>{g.name} · {g.count} {g.count === 1 ? 'firm' : 'firms'}</option>)}
+          </Select>
+        </Field>
+        <ErrorText error={err} />
+      </div>
+    </Modal>
+  );
+}
+
+/** Puts two or more firms of one owner or family into a new client group, so one login can open them all. */
+function MakeGroup({ companies, onClose, onDone }: { companies: Company[]; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState('');
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>();
+  const shown = companies.filter((c) => `${c.legal_name} ${c.group_name} ${c.pan ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const save = async () => {
+    setBusy(true); setErr(undefined);
+    try {
+      await api('/client-groups', { body: { name: name.trim(), company_ids: picked } });
+      toast(`Client group ${name.trim()} made with ${picked.length} firms`);
+      onDone();
+    } catch (e) { if (isPending(e)) { toast((e as Error).message, 'info'); onDone(); } else setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Make a client group" onClose={onClose}
+      description="For an owner or family with several firms. A group needs at least two clients. Each firm leaves the group it is in now; logins of a group left empty move to the new one."
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} disabled={name.trim().length < 2 || picked.length < 2} onClick={save}>Make group</Button></>}>
+      <div className="space-y-4">
+        <Field label="Group name"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} placeholder="e.g. Gupta Family" /></Field>
+        <Field label={`Clients (${picked.length} chosen, at least 2)`}>
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or PAN" aria-label="Search clients" className="mb-2" />
+          <ul className="max-h-72 overflow-y-auto rounded-xl ring-1 ring-ink/10 divide-y divide-line">
+            {shown.map((c) => (
+              <li key={c.id}>
+                <label className="flex items-center gap-3 px-4 py-2.5 hover:bg-slate-50 cursor-pointer">
+                  <input type="checkbox" className="size-4 accent-brand-500" checked={picked.includes(c.id)} onChange={() => toggle(c.id)} />
+                  <span className="text-sm text-ink">{c.legal_name}</span>
+                  {groupIfOther(c) && <span className="text-xs text-slate-500">now in {c.group_name}</span>}
+                </label>
+              </li>
+            ))}
+            {!shown.length && <li className="px-4 py-3 text-sm text-slate-500">Nothing matches.</li>}
+          </ul>
+        </Field>
         <ErrorText error={err} />
       </div>
     </Modal>
@@ -231,6 +345,7 @@ function StaffCompany() {
   const [settingPassword, setSettingPassword] = useState<{ id: string; name: string } | null>(null);
   const [editingLogin, setEditingLogin] = useState<Login | null>(null);
   const [givingAccess, setGivingAccess] = useState(false);
+  const [changingGroup, setChangingGroup] = useState(false);
   const [editingGst, setEditingGst] = useState(false);
   const clientPassword = useClientPassword();
   const c = data?.company;
@@ -269,6 +384,7 @@ function StaffCompany() {
         subtitle={
           <span className="flex flex-wrap gap-2 mt-1">
             {groupIfOther(c) && <Badge>Group · {groupIfOther(c)}</Badge>}
+            {managerial && <button type="button" onClick={() => setChangingGroup(true)} className="text-xs font-semibold text-brand-700 hover:underline">Change group</button>}
             {gstinsOf(c).map((g) => <Badge key={g}>{stateOf(g)} · <span className="font-mono">{g}</span></Badge>)}
             {managerial && <button type="button" onClick={() => setEditingGst(true)} className="text-xs font-semibold text-brand-700 hover:underline">{gstinsOf(c).length ? 'Edit GST numbers' : 'Add GST numbers'}</button>}
             {managerial ? <ConstitutionPicker companyId={c.id} value={c.constitution ?? null} onDone={reload} />
@@ -331,31 +447,11 @@ function StaffCompany() {
       {newTask && <TaskForm companyId={c.id} onClose={() => setNewTask(false)} onDone={() => { setNewTask(false); reloadTasks(); setTab('tasks'); }} />}
       {editingGst && <GstEditor companyId={c.id} gstins={gstinsOf(c)} onClose={() => setEditingGst(false)} onDone={() => { setEditingGst(false); reload(); }} />}
       {addContact && <AddContact groupId={c.group_id} onClose={() => setAddContact(false)} onDone={() => { setAddContact(false); reload(); }} />}
-      {settingPassword && <SetClientPassword contact={settingPassword} onClose={() => setSettingPassword(null)} />}
+      {settingPassword && <SetPassword who={settingPassword} onClose={() => setSettingPassword(null)} />}
       {editingLogin && <EditLogin login={editingLogin} onClose={() => setEditingLogin(null)} onDone={() => { setEditingLogin(null); reload(); }} />}
+      {changingGroup && <ChangeGroup company={c} onClose={() => setChangingGroup(false)} onDone={() => { setChangingGroup(false); reload(); }} />}
       {givingAccess && <GiveGroupAccess groupId={c.group_id} already={data.contacts.map((p) => p.id)} onClose={() => setGivingAccess(false)} onDone={() => { setGivingAccess(false); reload(); }} />}
     </>
-  );
-}
-
-/** The firm sets or resets a client's password; the client is signed out of every device. */
-function SetClientPassword({ contact, onClose }: { contact: { id: string; name: string }; onClose: () => void }) {
-  const toast = useToast();
-  const [password, setPassword] = useState('');
-  const [err, setErr] = useState<unknown>();
-  const [busy, setBusy] = useState(false);
-  const save = async () => {
-    setBusy(true); setErr(undefined);
-    try { await api(`/users/${contact.id}/password`, { body: { password } }); toast(`New password set for ${contact.name}.`); onClose(); } catch (e) { setErr(e); } finally { setBusy(false); }
-  };
-  return (
-    <Modal title={`Set password for ${contact.name}`} description="Share it with the client privately. They are signed out of every device." onClose={onClose}
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!password}>Set password</Button></>}>
-      <div className="space-y-4">
-        <Field label="New password" hint="At least 12 characters, letters and numbers"><Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
-        <ErrorText error={err} />
-      </div>
-    </Modal>
   );
 }
 

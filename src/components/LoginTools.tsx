@@ -37,6 +37,27 @@ export function EditLogin({ login, onClose, onDone }: { login: Login; onClose: (
   );
 }
 
+/** Sets or resets someone else's password (directors: anyone; managers: their clients). They are signed out everywhere. */
+export function SetPassword({ who, onClose }: { who: { id: string; name: string }; onClose: () => void }) {
+  const toast = useToast();
+  const [password, setPassword] = useState('');
+  const [err, setErr] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true); setErr(undefined);
+    try { await api(`/users/${who.id}/password`, { body: { password } }); toast(`New password set for ${who.name}.`); onClose(); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Set password for ${who.name}`} description="Share it with them privately. They are signed out of every device and sign in with the new password." onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={!password}>Set password</Button></>}>
+      <div className="space-y-4">
+        <Field label="New password" hint="At least 12 characters, letters and numbers"><Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+        <ErrorText error={err} />
+      </div>
+    </Modal>
+  );
+}
+
 /** Turns a login off (signed out at once) or back on, after asking. */
 export function useToggleLogin(onDone: () => void) {
   const confirm = useConfirm();

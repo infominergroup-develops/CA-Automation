@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { gsap } from 'gsap';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard, Building2, ListChecks, ClipboardCheck, Timer, Users, History, ShieldCheck, LogOut, KeyRound, Square, Menu, X, FileText, Lock, BarChart3, RefreshCcw, Tags, CalendarClock, CircleHelp,
+  LayoutDashboard, Building2, ListChecks, ClipboardCheck, Timer, Users, History, ShieldCheck, LogOut, KeyRound, Square, Menu, X, FileText, Lock, BarChart3, RefreshCcw, Tags, CalendarClock, CircleHelp, Target,
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '../api';
@@ -26,6 +26,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/reports', label: 'Reports', icon: BarChart3, roles: ['client'] },
       { to: '/requests', label: 'Requests & status', icon: FileText, roles: ['client'] },
       { to: '/time', label: 'Time', icon: Timer, roles: ['director', 'manager', 'employee'] },
+      { to: '/leads', label: 'Leads', icon: Target, roles: ['director', 'manager', 'employee'] },
       { to: '/faq', label: 'Help & FAQ', icon: CircleHelp, roles: ['director', 'manager', 'employee'] },
     ],
   },
@@ -128,7 +129,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <nav ref={navRef} className="relative flex-1 overflow-y-auto px-3 pb-4 space-y-6" aria-label="Main">
         <span ref={pill} aria-hidden className="pointer-events-none absolute left-3 right-3 top-0 rounded-xl bg-gradient-to-r from-brand-50 to-white ring-1 ring-brand-200/70 shadow-[0_4px_14px_-8px_rgb(235_138_35/0.6)] opacity-0" />
         {NAV.map((g) => {
-          const items = g.items.filter((i) => i.roles.includes(u.role) && (hasTally || !['/tally', '/reports'].includes(i.to)) && (hasMaster || i.to !== '/master'));
+          const items = g.items.filter((i) => i.roles.includes(u.role) && (hasTally || !['/tally', '/reports'].includes(i.to)) && (hasMaster || i.to !== '/master') && (i.to !== '/leads' || !!u.leads));
           if (!items.length) return null;
           return (
             <div key={g.group}>

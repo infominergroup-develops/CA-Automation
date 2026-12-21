@@ -15,6 +15,10 @@ export interface SessionUser {
   rights?: Record<import('../firestore/rights.ts').Right, boolean>;
   client_group_id: string | null;
   monitoring_notice_ack_at: string | null;
+  /** Set by the Firestore server only: the Leads page level (see server/routes-fs/leads.ts). */
+  leads?: 'view' | 'edit' | 'manage' | null;
+  /** Set by the Firestore server only: keeps the Masters and approves others' changes there. */
+  super_admin?: boolean;
 }
 
 declare global {

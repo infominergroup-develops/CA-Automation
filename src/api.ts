@@ -19,6 +19,8 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     body: opts.body === undefined ? undefined : isForm ? (opts.body as FormData) : JSON.stringify(opts.body),
   });
   const data = await res.json().catch(() => ({}));
+  // Not applied yet: a super admin has to approve it. Thrown so callers do not show it as done or keep a ticked box.
+  if (res.status === 202 && data.pending) throw new ApiError(202, data.message, 'approval_pending');
   if (!res.ok) {
     if (res.status === 401 && data.code === 'unauthenticated') window.dispatchEvent(new Event('session-expired'));
     if (data.code === 'consent_required' || data.code === 'monitoring_ack_required') window.dispatchEvent(new Event('refresh-me'));
@@ -27,6 +29,9 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   }
   return data as T;
 }
+
+/** The change was sent to a super admin for approval rather than made. */
+export const isPending = (e: unknown) => e instanceof ApiError && e.code === 'approval_pending';
 
 /** Downloads through fetch so the session cookie and integrity checks apply; no public file URLs exist. */
 async function fetchFile(path: string) {
