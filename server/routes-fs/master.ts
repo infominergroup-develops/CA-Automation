@@ -8,6 +8,7 @@ import { FieldValue, newId, now, query } from '../firestore/store.ts';
 import { C, type ChangeRequestDoc, type ClientGroupDoc, type ClientSetDoc, type CompanyDoc, type DesignationDoc, type TaskNameDoc, type UserDoc, type WorkTypeDoc } from '../firestore/types.ts';
 import { CLIENT_NEVER, RIGHTS, ROLE_RIGHTS, rightsOf } from '../firestore/rights.ts';
 import { groupsOf } from '../firestore/users.ts';
+import { seesEveryClient } from '../firestore/authz.ts';
 
 /**
  * The client master: work types per client, named client sets given to staff, and clients ticked per employee.
@@ -15,6 +16,8 @@ import { groupsOf } from '../firestore/users.ts';
  */
 export const masterRouter = Router();
 const ASK: ('director' | 'manager')[] = ['director', 'manager'];
+/** Client access and client sets: only a super admin changes them; nobody else can even ask. */
+const SUPER_ONLY: ('director' | 'manager')[] = [];
 /** Super admins, directors and managers see the Masters. */
 const viewers = (req: Request, _res: Response, next: NextFunction) =>
   next(!req.user ? new HttpError(401, 'Please sign in.', 'unauthenticated') : req.user.super_admin || ASK.includes(req.user.role as 'manager') ? undefined : new HttpError(403, 'You do not have access to this.', 'forbidden'));
@@ -132,7 +135,7 @@ masterRouter.get('/client-sets', viewers, h(async (_req, res) => {
   res.json((await query<ClientSetDoc>(C.clientSets)).sort((a, b) => a.name.localeCompare(b.name)));
 }));
 
-masterRouter.post('/client-sets', gated('master.client_set_add', ASK, async (req) => {
+masterRouter.post('/client-sets', gated('master.client_set_add', SUPER_ONLY, async (req) => {
   const { name } = parse(z.object({ name: zText(80).min(2) }), req.body);
   return { label: `Create client set “${name}”`, status: 201, commit: async () => {
     const doc: ClientSetDoc = { id: newId(), name, company_ids: [], member_ids: [], created_at: now(), created_by: req.user!.id };
@@ -142,7 +145,7 @@ masterRouter.post('/client-sets', gated('master.client_set_add', ASK, async (req
   } };
 }));
 
-masterRouter.put('/client-sets/:id', gated('master.client_set_change', ASK, async (req) => {
+masterRouter.put('/client-sets/:id', gated('master.client_set_change', SUPER_ONLY, async (req) => {
   const b = parse(z.object({ name: zText(80).min(2).optional(), company_ids: ids.optional(), member_ids: ids.optional() }), req.body);
   const ref = db.collection(C.clientSets).doc(String(req.params.id));
   const set = (await ref.get()).data() as ClientSetDoc | undefined;
@@ -160,7 +163,7 @@ masterRouter.put('/client-sets/:id', gated('master.client_set_change', ASK, asyn
   } };
 }));
 
-masterRouter.delete('/client-sets/:id', gated('master.client_set_remove', ASK, async (req) => {
+masterRouter.delete('/client-sets/:id', gated('master.client_set_remove', SUPER_ONLY, async (req) => {
   const ref = db.collection(C.clientSets).doc(String(req.params.id));
   const set = (await ref.get()).data() as ClientSetDoc | undefined;
   if (!set) throw new HttpError(404, 'Not found.');
@@ -174,7 +177,7 @@ masterRouter.delete('/client-sets/:id', gated('master.client_set_remove', ASK, a
 /* ---------- Clients ticked per employee ---------- */
 
 /** Clients ticked for an employee or a manager; for a manager also whether they see every client (`all_clients`). */
-masterRouter.put('/users/:id/clients', gated('master.user_clients', ASK, async (req) => {
+masterRouter.put('/users/:id/clients', gated('master.user_clients', SUPER_ONLY, async (req) => {
   notSelf(req);
   const { company_ids, all_clients } = parse(z.object({ company_ids: ids, all_clients: z.boolean().optional() }), req.body);
   const ref = db.collection(C.users).doc(String(req.params.id));
@@ -183,7 +186,7 @@ masterRouter.put('/users/:id/clients', gated('master.user_clients', ASK, async (
   if (!u || u.role === 'client' || u.super_admin) throw new HttpError(404, 'Not found.');
   await checkCompanies(company_ids);
   const limitable = u.role === 'manager' || u.role === 'director';
-  const every = limitable && (all_clients ?? u.all_clients !== false);
+  const every = limitable && seesEveryClient({ ...u, all_clients: all_clients ?? u.all_clients });
   return { label: `Set the clients ${u.name} sees: ${every ? 'every client' : `${company_ids.length} ticked`}`, commit: async () => {
     await ref.update({ client_ids: company_ids, ...(limitable && all_clients !== undefined && { all_clients }), updated_at: now() });
     await auditReq(req, { action: 'user.clients_set', objectType: 'user', objectId: ref.id, details: { clients: company_ids.length, ...(limitable && { all_clients: every }) } });

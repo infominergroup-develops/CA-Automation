@@ -202,7 +202,7 @@ try {
   // Client master: work types, client groups given to staff, clients ticked per employee (director only)
   const wt = (await dir.get('/api/work-types')).data as { id: string; name: string }[];
   check('starting work types are there', wt.some((w) => w.name === 'GST') && wt.some((w) => w.name === 'Audit'), wt);
-  check('a manager\'s master changes wait for a super admin', (await mgr.post('/api/work-types', { name: 'Valuation' })).status === 202 && (await mgr.post('/api/client-sets', { name: 'X team' })).status === 202
+  check('a manager\'s master changes wait for a super admin', (await mgr.post('/api/work-types', { name: 'Valuation' })).status === 202 && (await mgr.post('/api/client-sets', { name: 'X team' })).status === 403
     && (await dir.get('/api/client-sets')).data.length === 0);
   check('director adds a work type', (await dir.post('/api/work-types', { name: 'Valuation' })).status === 201);
   check('duplicate work type refused', (await dir.post('/api/work-types', { name: 'valuation' })).status === 409);
@@ -355,7 +355,7 @@ try {
     && !(await seesJoshi()) && (await mgr.get(J)).status === 404);
   check('...keeps the clients they manage', ((await mgr.get('/api/companies')).data as any[]).some((c) => c.id === gupta));
   check('...and gets the ones ticked for them', (await dir.put(`/api/users/${mgrId}/clients`, { company_ids: [quiet.data.companyId], all_clients: false })).status === 200 && await seesJoshi());
-  check('a manager cannot change their own access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 400);
+  check('a manager cannot change their own access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 403);
   check('every client again', (await dir.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 200 && (await mgr.get(G)).status === 200 && await seesJoshi());
   // Free folders: any depth, and moving into a folder that files from before already show.
   const deep = await plainUp('deep.pdf', { subfolder: 'A/B/C/D/E/F/G/H' });

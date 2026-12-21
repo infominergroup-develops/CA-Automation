@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { config } from '../config.ts';
 import { zEmail, zGstin, zId, zMobile, zName, zPan, zText, zUsername } from '../shared.ts';
 import { passwordProblem } from '../security/crypto.ts';
-import { assertCompany, companyScope, inScope, userNames } from '../firestore/authz.ts';
+import { assertCompany, companyScope, inScope, seesEveryClient, userNames } from '../firestore/authz.ts';
 import { approveCompany, archiveCompany, gstinsOf, moveCompanyToGroup } from '../firestore/clients.ts';
 import { gated } from '../firestore/approvals.ts';
 import { db } from '../firestore/client.ts';
@@ -36,7 +36,7 @@ adminRouter.get('/users', requireRole('director', 'manager', 'employee'), h(asyn
     .map(({ id, role, name, email, mobile, status, created_at, client_ids, designation_id, all_clients, username, super_admin }) => ({
       id, role, name, email, mobile, status, created_at, username: username ?? null, super_admin: !!super_admin,
       designation_id: designation_id ?? null, designation: (designation_id && titles.get(designation_id)) || null,
-      client_ids: client_ids ?? [], ...((role === 'manager' || role === 'director') && { all_clients: all_clients !== false }),
+      client_ids: client_ids ?? [], ...((role === 'manager' || role === 'director') && { all_clients: seesEveryClient({ role, all_clients, super_admin }) }),
     }));
   // Employees only need to name a client's relationship manager.
   if (req.user!.role === 'employee') {

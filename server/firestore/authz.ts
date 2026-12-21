@@ -13,6 +13,13 @@ import { C, type ClientSetDoc, type CompanyDoc, type TaskDoc, type UserDoc } fro
 const scopes = new WeakMap<SessionUser, Promise<string[] | null>>();
 
 /** Company ids the user may see at all. `null` means every company (Director). */
+/**
+ * Whether someone sees every client without ticks: super admins always; managers unless a super admin limited them;
+ * directors only when a super admin gave them every client. Employees never.
+ */
+export const seesEveryClient = (u: Pick<UserDoc, 'role' | 'all_clients' | 'super_admin'>) =>
+  !!u.super_admin || (u.role === 'manager' ? u.all_clients !== false : u.role === 'director' ? u.all_clients === true : false);
+
 export function companyScope(u: SessionUser): Promise<string[] | null> {
   let p = scopes.get(u);
   if (!p) { p = computeScope(u); scopes.set(u, p); }
@@ -24,10 +31,10 @@ async function computeScope(u: SessionUser): Promise<string[] | null> {
   switch (u.role) {
     case 'director':
     case 'manager': {
-      // Every client, unless a super admin limited this person in Masters → Client access. Then: ticked clients, sets,
-      // clients they manage or added, clients of their open tasks (as reviewer, creator or assignee) and of scheduled tasks they took.
+      // Every client if a super admin allows it (see seesEveryClient). Otherwise: ticked clients, sets, clients they
+      // manage or added, clients of their open tasks (as reviewer, creator or assignee) and of scheduled tasks they took.
       const me = await getById<UserDoc>(C.users, u.id);
-      if (me?.all_clients !== false) return null;
+      if (!me || seesEveryClient(me)) return me ? null : [];
       const [taken, managed, added, sets, ...taskLists] = await Promise.all([
         takenCompanyIds(u.id),
         query<CompanyDoc>(C.companies, { where: [['manager_id', '==', u.id]] }),

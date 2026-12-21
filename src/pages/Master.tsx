@@ -51,7 +51,7 @@ export function ClientMaster() {
   return (
     <>
       <PageHeader title="Masters" subtitle="The lists and permissions the rest of the portal uses." />
-      {!superAdmin && <div className="mb-5"><Alert tone="info">Only a super admin changes the Masters. What you change here is sent to a super admin, and applies once they approve it. See Approvals.</Alert></div>}
+      {!superAdmin && <div className="mb-5"><Alert tone="info">Only a super admin changes the Masters. What you change here is sent to a super admin, and applies once they approve it. See Approvals. Client access and client sets are changed by a super admin only.</Alert></div>}
       <ErrorText error={e1 || e2 || e3 || e4 || e5} />
       <div className="grid lg:grid-cols-[15rem_1fr] gap-6 items-start">
         <nav aria-label="Masters" className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:gap-5 lg:overflow-visible lg:sticky lg:top-4">
@@ -197,6 +197,7 @@ function SearchBox({ value, onChange, label }: { value: string; onChange: (v: st
 }
 
 function Groups({ clients, sets, team, onChange }: { clients: Client[]; sets: ClientSet[]; team: Staff[]; onChange: () => void }) {
+  const superAdmin = !!useUser().super_admin;
   const toast = useToast();
   const confirm = useConfirm();
   const [openId, setOpenId] = useState<string | null>(sets[0]?.id ?? null);
@@ -220,13 +221,13 @@ function Groups({ clients, sets, team, onChange }: { clients: Client[]; sets: Cl
             </li>
           ))}
         </ul>
-        <div className="p-4 border-t border-line space-y-2">
+        {superAdmin && <div className="p-4 border-t border-line space-y-2">
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="e.g. Audit clients – North" aria-label="New set name" />
           <Button icon={FolderPlus} className="w-full" disabled={name.trim().length < 2} onClick={create}>New set</Button>
           <ErrorText error={err} />
-        </div>
+        </div>}
       </Card>
-      {open ? <GroupEditor key={open.id} set={open} clients={clients} team={team} onSaved={onChange}
+      {open ? <GroupEditor key={open.id} set={open} readOnly={!superAdmin} clients={clients} team={team} onSaved={onChange}
         onDelete={async () => {
           if (await confirm({ title: `Delete ${open.name}?`, body: 'Its staff lose the access this set gave them. Clients and documents are not affected.', confirmLabel: 'Delete set', danger: true })) {
             await api(`/client-sets/${open.id}`, { method: 'DELETE' }).then(() => { toast('Set deleted'); setOpenId(null); onChange(); }, (e) => toast((e as Error).message, 'error'));
@@ -237,7 +238,7 @@ function Groups({ clients, sets, team, onChange }: { clients: Client[]; sets: Cl
   );
 }
 
-function GroupEditor({ set, clients, team, onSaved, onDelete }: { set: ClientSet; clients: Client[]; team: Staff[]; onSaved: () => void; onDelete: () => void }) {
+function GroupEditor({ set, clients, team, onSaved, onDelete, readOnly }: { set: ClientSet; clients: Client[]; team: Staff[]; onSaved: () => void; onDelete: () => void; readOnly: boolean }) {
   const toast = useToast();
   const [name, setName] = useState(set.name);
   const [picked, setPicked] = useState(new Set(set.company_ids));
@@ -253,7 +254,7 @@ function GroupEditor({ set, clients, team, onSaved, onDelete }: { set: ClientSet
   };
   return (
     <Card title={set.name} description="Ticked staff see every ticked client, with their usual file rights."
-      actions={<Button variant="ghost" icon={Trash2} onClick={onDelete}>Delete set</Button>}>
+      actions={!readOnly && <Button variant="ghost" icon={Trash2} onClick={onDelete}>Delete set</Button>}>
       <div className="space-y-6">
         <Field label="Set name"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} /></Field>
         <div><h3 className="text-sm font-semibold text-ink mb-2">Clients in this set</h3>
@@ -261,7 +262,8 @@ function GroupEditor({ set, clients, team, onSaved, onDelete }: { set: ClientSet
         <div><h3 className="text-sm font-semibold text-ink mb-2">Staff who get these clients</h3>
           <PickList label="staff" items={team.map((s) => ({ id: s.id, name: s.name, hint: s.role }))} picked={members} onChange={setMembers} /></div>
         <ErrorText error={err} />
-        <div className="flex justify-end"><Button busy={busy} onClick={save} disabled={name.trim().length < 2}>Save set</Button></div>
+        {readOnly ? <p className="text-sm text-slate-500">Only a super admin changes client sets.</p>
+          : <div className="flex justify-end"><Button busy={busy} onClick={save} disabled={name.trim().length < 2}>Save set</Button></div>}
       </div>
     </Card>
   );
@@ -293,8 +295,8 @@ function EmployeeAccess({ clients, sets, staff, onChange }: { clients: Client[];
       </Card>
       {person ? (
         <Card title={person.name} description="They also see clients from their sets, clients they manage or added, and clients of their open tasks.">
-          {person.id === me.id && !me.super_admin
-            ? <p className="text-sm text-slate-500">Ask a super admin to change your own access.</p>
+          {!me.super_admin
+            ? <p className="text-sm text-slate-500">{person.name} {sees(person) === 'Every client' ? 'sees every client' : `has ${sees(person)} client${person.client_ids?.length === 1 ? '' : 's'}`}. Only a super admin changes client access.</p>
             : <div className="space-y-4"><EmployeeTicks key={person.id} person={person} clients={clients} sets={sets} onSaved={onChange} /></div>}
         </Card>
       ) : <Card><EmptyState icon={Users} title="Pick a person">Choose someone on the left to tick the clients they see.</EmptyState></Card>}
@@ -326,7 +328,7 @@ function EmployeeTicks({ person, clients, sets, onSaved }: { person: Staff; clie
         <label className="flex items-start gap-3 cursor-pointer">
           <input type="checkbox" className="mt-0.5 size-4 accent-brand-500" checked={everyClient} onChange={(e) => setEveryClient(e.target.checked)} />
           <span className="text-sm text-ink">Sees every client
-            <span className="block text-xs text-slate-500">Untick to limit {person.name} to the clients ticked below, plus their groups, clients they manage or added, and clients of their open tasks.</span></span>
+            <span className="block text-xs text-slate-500">{person.role === 'director' ? 'A director sees only the clients given here unless this is ticked. ' : ''}Untick to limit {person.name} to the clients ticked below, plus their groups, clients they manage or added, and clients of their open tasks.</span></span>
         </label>
       )}
       {everyClient ? <p className="text-sm text-slate-500">{person.name} sees every client.</p>

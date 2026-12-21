@@ -22,6 +22,7 @@ await ensureSettingDefaults();
 await ensureCategories();
 const PW = 'correct horse 99';
 const dirId = await createStaffUser({ role: 'director', name: 'Krishna', email: 'k@firm.test', mobile: '9000000001', password: PW });
+await db.collection(C.users).doc(dirId).update({ all_clients: true }); // as a super admin gives in Masters → Client access
 const mgrId = await createStaffUser({ role: 'manager', name: 'Ambrish', email: 'a@firm.test', mobile: '9000000002', password: PW });
 const empId = await createStaffUser({ role: 'employee', name: 'Deepak', email: 'd@firm.test', mobile: '9000000003', password: PW });
 const emp2Id = await createStaffUser({ role: 'employee', name: 'Vivek', email: 'v@firm.test', mobile: '9000000004', password: PW });
@@ -220,7 +221,7 @@ try {
   check('a manager changing an employee\'s rights asks', (await mgr.put(`/api/users/${empId}/rights`, { rights: empRights })).status === 202);
   check('the rights are unchanged until approved', !(await getById<UserDoc>(C.users, empId))?.rights);
   check('manager cannot ask to change their own rights', (await mgr.put(`/api/users/${mgrId}/rights`, { rights: { ...empRights, delete: true } })).status === 400);
-  check('manager cannot ask to change their own client access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 400);
+  check('manager cannot ask to change their own client access', (await mgr.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: true })).status === 403);
   check('manager cannot ask to change roles', (await mgr.put(`/api/users/${empId}/role`, { role: 'manager' })).status === 403);
   check('a director asks to change a role', (await dir.put(`/api/users/${empId}/role`, { role: 'manager' })).status === 202 && (await getById<UserDoc>(C.users, empId))?.role === 'employee');
   check('super admin sets an employee\'s clients at once', (await sa.put(`/api/users/${empId}/clients`, { company_ids: [a.data.companyId] })).status === 200);
@@ -263,10 +264,16 @@ try {
   const resets = (await db.collection(C.audit).where('action', '==', 'user.password_set').get()).size;
   check('each reset is audited', resets === 4, resets);
 
-  /* ---------- Directors see only their clients once a super admin limits them, like managers ---------- */
+  /* ---------- Directors see only the clients a super admin gives them; only a super admin gives client access ---------- */
   const names = async () => ((await dir.get('/api/companies')).data as { legal_name: string }[]).map((c) => c.legal_name);
-  check('a director sees every client by default', (await names()).includes('Mehta Steels'));
-  check('a director cannot limit (or widen) their own access', (await dir.put(`/api/users/${dirId}/clients`, { company_ids: [], all_clients: true })).status === 400);
+  check('a new director starts with no clients', ((await sa.get('/api/users')).data as { id: string; all_clients?: boolean }[]).find((p) => p.id === added.data.id)?.all_clients === true // a super admin: every client
+    && ((await sa.get('/api/users')).data as { role: string; super_admin: boolean; all_clients?: boolean }[]).filter((p) => p.role === 'director' && !p.super_admin && p.all_clients !== true).length === 0); // Krishna was given every client
+  const raviId = await createStaffUser({ role: 'director', name: 'Ravi', email: 'ravi@firm.test', mobile: '9000000009', password: PW });
+  check('...a director nobody gave clients to sees none by default', ((await sa.get('/api/users')).data as { id: string; all_clients?: boolean }[]).find((p) => p.id === raviId)?.all_clients === false);
+  check('a director with every client given sees them all', (await names()).includes('Mehta Steels'));
+  check('a director cannot change their own access', (await dir.put(`/api/users/${dirId}/clients`, { company_ids: [], all_clients: true })).status === 403);
+  check('nor a manager\'s (not even as a request)', (await dir.put(`/api/users/${mgrId}/clients`, { company_ids: [], all_clients: false })).status === 403);
+  check('nor make a client set', (await dir.post('/api/client-sets', { name: 'Mine' })).status === 403);
   check('a super admin is never limited', (await sa.put(`/api/users/${saId}/clients`, { company_ids: [], all_clients: false })).status === 404);
   check('a super admin limits the director', (await sa.put(`/api/users/${dirId}/clients`, { company_ids: [a.data.companyId], all_clients: false })).status === 200);
   check('the staff list shows it', ((await sa.get('/api/users')).data as { id: string; all_clients?: boolean }[]).find((p) => p.id === dirId)?.all_clients === false);
