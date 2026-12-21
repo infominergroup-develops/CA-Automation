@@ -7,7 +7,7 @@ import { listCategories } from '../firestore/documents.ts';
 import { HttpError, auditReq, h, parse, requireAuth, requireRole } from '../firestore/http.ts';
 import { getById, query } from '../firestore/store.ts';
 import {
-  TaskConflictError, approveTask, assignTask, cancelTask, createClientRequest, createTask, decideAccess, eventsForTask,
+  OPEN_STATUSES, TaskConflictError, approveTask, assignTask, cancelTask, createClientRequest, createTask, decideAccess, editTask, eventsForTask,
   grantsForTask, rejectTask, requestAccess, revokeGrant, startTask, submitTask,
 } from '../firestore/tasks.ts';
 import { taskSeconds, workedSeconds } from '../firestore/time.ts';
@@ -118,6 +118,9 @@ tasksRouter.get('/tasks/:id', requireAuth, h(async (req, res) => {
       decideAccess: isTaskOwner(u, t),
       assign: t.status === 'requested' && (u.role === 'director' || (u.role === 'manager' && (await inScope(u, t.company_id)))),
       cancel: isTaskOwner(u, t) && !['approved', 'cancelled'].includes(t.status),
+      // Super admins change any open task, and close it as done at any step (not their own work).
+      edit: !!u.super_admin && WORKING.includes(t.status),
+      complete: !!u.super_admin && WORKING.includes(t.status) && t.assignee_id !== u.id,
     },
   });
 }));
@@ -263,6 +266,45 @@ tasksRouter.post('/tasks/:id/cancel', requireRole('director', 'manager'), h(asyn
   requireStatus(t, 'requested', 'assigned', 'in_progress', 'rework', 'submitted');
   const b = parse(z.object({ comment: zText(2000).min(3) }), req.body);
   await transition(req, t, 'cancelled', () => cancelTask(t.id, req.user!.id, b.comment));
+  res.json({ ok: true });
+}));
+
+/* ---------- Super admins: edit any open task, or close it as done ---------- */
+
+/** Open steps after assignment. A client request is assigned first. */
+const WORKING: TaskStatus[] = OPEN_STATUSES.filter((s) => s !== 'requested');
+const superAdmin = (req: Request) => { if (!req.user!.super_admin) throw new HttpError(403, 'Only a super admin can do this.', 'forbidden'); };
+
+tasksRouter.put('/tasks/:id', requireAuth, h(async (req, res) => {
+  superAdmin(req);
+  const t = await loadTask(req.user!, String(req.params.id));
+  requireStatus(t, ...WORKING);
+  const b = parse(z.object({
+    type: z.enum(TASK_TYPES).optional(), title: zText(200).min(3).optional(), period: zText(40).nullable().optional(),
+    instructions: zText(4000).nullable().optional(), assignee_id: zId.optional(), reviewer_id: zId.optional(),
+    due_date: zDate.nullable().optional(), statutory_due: zDate.nullable().optional(),
+    priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(), estimate_hours: z.coerce.number().min(0).max(1000).nullable().optional(),
+  }), req.body);
+  const patch = Object.fromEntries(Object.entries(b).filter(([k, v]) => v !== undefined && v !== t[k as keyof TaskDoc])) as Partial<TaskDoc>;
+  if (!Object.keys(patch).length) return res.json({ ok: true });
+  if (patch.assignee_id || patch.reviewer_id) await checkAssignee(patch.assignee_id ?? t.assignee_id!, patch.reviewer_id ?? t.reviewer_id!);
+  const changed = Object.keys(patch).map((k) => k.replace('_id', '').replace('_', ' '));
+  try { await editTask(t.id, req.user!.id, patch, `Changed ${changed.join(', ')}`); } catch (e) {
+    if (e instanceof TaskConflictError) throw new HttpError(409, e.message);
+    throw e;
+  }
+  await auditReq(req, { action: 'task.edited', objectType: 'task', objectId: t.id, companyId: t.company_id,
+    details: Object.fromEntries(Object.keys(patch).map((k) => [k, { from: t[k as keyof TaskDoc] ?? null, to: patch[k as keyof TaskDoc] ?? null }])) });
+  res.json({ ok: true });
+}));
+
+tasksRouter.post('/tasks/:id/complete', requireAuth, h(async (req, res) => {
+  superAdmin(req);
+  const t = await loadTask(req.user!, String(req.params.id));
+  if (t.assignee_id === req.user!.id) throw new HttpError(403, 'Nobody marks their own work as done; the reviewer approves it.');
+  requireStatus(t, ...WORKING);
+  const b = parse(z.object({ comment: zText(2000).min(3, 'Say why it is done'), client_note: zText(1000).optional() }), req.body);
+  await transition(req, t, 'approved', () => approveTask(t.id, req.user!.id, { comment: b.comment, clientNote: b.client_note }, WORKING));
   res.json({ ok: true });
 }));
 

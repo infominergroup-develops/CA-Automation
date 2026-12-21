@@ -75,9 +75,12 @@ export const rejectTask = async (taskId: string, actorId: string, comment: strin
   return transition(taskId, ['submitted'], 'rework', actorId, comment, { rework_count: (task?.rework_count ?? 0) + 1 });
 };
 
-/** Approving closes the task, ends the employee's document access, and stops any running timers on it. */
-export async function approveTask(taskId: string, actorId: string, opts: { comment?: string; clientNote?: string } = {}): Promise<void> {
-  await transition(taskId, ['submitted'], 'approved', actorId, opts.comment, { approved_at: now(), client_note: opts.clientNote ?? null });
+/**
+ * Approving closes the task, ends the employee's document access, and stops any running timers on it. A super admin
+ * may close it as done from any open step (`from`), not only once it is submitted.
+ */
+export async function approveTask(taskId: string, actorId: string, opts: { comment?: string; clientNote?: string } = {}, from: TaskStatus[] = ['submitted']): Promise<void> {
+  await transition(taskId, from, 'approved', actorId, opts.comment, { approved_at: now(), client_note: opts.clientNote ?? null });
   await revokeGrantsForTask(taskId, 'Task approved');
   await stopTimersForTask(taskId);
 }
@@ -86,6 +89,24 @@ export async function cancelTask(taskId: string, actorId: string, comment: strin
   await transition(taskId, ['requested', 'assigned', 'in_progress', 'rework', 'submitted'], 'cancelled', actorId, comment);
   await revokeGrantsForTask(taskId, 'Task cancelled');
   await stopTimersForTask(taskId);
+}
+
+/** Changes an open task's details. A new assignee starts afresh: the old one's document access and running timers end. */
+export async function editTask(taskId: string, actorId: string, patch: Partial<TaskDoc>, note: string): Promise<TaskDoc> {
+  const before = await txn(async (t) => {
+    const ref = tasks().doc(taskId);
+    const cur = (await t.get(ref)).data() as TaskDoc | undefined;
+    if (!cur) throw new Error('Task not found.');
+    if (!OPEN_STATUSES.includes(cur.status) || cur.status === 'requested') throw new TaskConflictError(cur.status);
+    t.update(ref, { ...patch, updated_at: now() });
+    t.set(events(taskId).doc(newId()), { from_status: cur.status, to_status: cur.status, actor_id: actorId, comment: note, created_at: now() });
+    return cur;
+  });
+  if (patch.assignee_id && patch.assignee_id !== before.assignee_id) {
+    await revokeGrantsForTask(taskId, 'Task given to someone else');
+    await stopTimersForTask(taskId);
+  }
+  return before;
 }
 
 /* ---------------- Document access grants ---------------- */

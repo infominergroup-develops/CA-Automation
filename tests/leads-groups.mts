@@ -123,6 +123,29 @@ try {
   const gt = await dir.post('/api/tasks', { group_id: a.data.groupId, type: 'GST return', title: 'GSTR-3B Oct 2026', frequency: 'monthly', period: 'October 2026', assignee_id: empId, reviewer_id: mgrId });
   check('one task per firm in the group', gt.status === 201 && gt.data.ids.length === 3, gt.data);
 
+  /* ---------- Super admins edit, complete and end any task ---------- */
+  const [t1, t2, t3] = gt.data.ids as string[];
+  check('a director cannot edit a task', (await dir.put(`/api/tasks/${t1}`, { title: 'Changed by director' })).status === 403);
+  check('an employee cannot edit a task', (await emp.put(`/api/tasks/${t1}`, { title: 'Changed by employee' })).status === 403);
+  check('the task page offers edit and complete only to a super admin',
+    (await sa.get(`/api/tasks/${t1}`)).data.can.edit === true && (await sa.get(`/api/tasks/${t1}`)).data.can.complete === true && (await dir.get(`/api/tasks/${t1}`)).data.can.edit === false);
+  check('assignee and reviewer still differ', (await sa.put(`/api/tasks/${t1}`, { assignee_id: mgrId })).status === 400);
+  const ed = await sa.put(`/api/tasks/${t1}`, { title: 'GSTR-3B Oct 2026 (revised)', due_date: '2026-11-20', assignee_id: emp2Id, priority: 'urgent' });
+  check('super admin edits a task', ed.status === 200, ed.data);
+  const after1 = (await sa.get(`/api/tasks/${t1}`)).data;
+  check('the change shows, with a note in the activity', after1.title === 'GSTR-3B Oct 2026 (revised)' && after1.due_date === '2026-11-20' && after1.assignee_id === emp2Id
+    && after1.priority === 'urgent' && after1.events.some((e: any) => e.comment?.startsWith('Changed') && e.actor === 'Eshan'), after1);
+  check('the edit is audited', (await db.collection(C.audit).where('action', '==', 'task.edited').get()).size === 1);
+  check('clearing a date works', (await sa.put(`/api/tasks/${t1}`, { due_date: null })).status === 200 && (await sa.get(`/api/tasks/${t1}`)).data.due_date === null);
+  check('a director cannot mark it completed', (await dir.post(`/api/tasks/${t2}/complete`, { comment: 'Filed already' })).status === 403);
+  check('a reason is needed', (await sa.post(`/api/tasks/${t2}/complete`, {})).status === 400);
+  check('super admin marks a task completed before it is submitted', (await sa.post(`/api/tasks/${t2}/complete`, { comment: 'Filed already by the client' })).status === 200
+    && (await sa.get(`/api/tasks/${t2}`)).data.status === 'approved');
+  check('...only once', (await sa.post(`/api/tasks/${t2}/complete`, { comment: 'Again' })).status === 409);
+  check('a closed task cannot be edited', (await sa.put(`/api/tasks/${t2}`, { title: 'Too late now' })).status === 409);
+  check('super admin ends a task', (await sa.post(`/api/tasks/${t3}/cancel`, { comment: 'Not needed this month' })).status === 200
+    && (await sa.get(`/api/tasks/${t3}`)).data.status === 'cancelled');
+
   /* ---------- Leads ---------- */
   check('me: director manages leads', (await dir.get('/api/auth/me')).data.user.leads === 'manage');
   check('me: manager manages leads', (await mgr.get('/api/auth/me')).data.user.leads === 'manage');
