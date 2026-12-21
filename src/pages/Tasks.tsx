@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Ban, Check, ChevronRight, CircleCheck, Clock, FolderOpen, ListChecks, Play, Plus, Send, Timer, Undo2,
+  Ban, Check, CheckCheck, ChevronRight, CircleCheck, Clock, FolderOpen, ListChecks, Pencil, Play, Plus, Send, Timer, Undo2,
 } from 'lucide-react';
 import { api, fmtDate, fmtDateTime, fmtHours } from '../api';
 import { useUser } from '../auth';
@@ -298,10 +298,10 @@ export function TaskForm({ companyId, assignTaskId, initial, onClose, onDone }:
 
 interface TaskDetailData extends TaskRow {
   instructions: string | null; submission_note: string | null; client_note: string | null; statutory_due: string | null;
-  creator: string; created_at: string; created_by: string;
+  creator: string; created_at: string; created_by: string; assignee_id: string | null; reviewer_id: string | null;
   events: { from_status: string | null; to_status: string; comment: string | null; created_at: string; actor: string }[];
   grants: { id: string; category_ids: number[]; reason: string; status: string; expires_at: string | null; decision_note: string | null; created_at: string; decided_by_name: string | null }[];
-  can: Record<'start' | 'submit' | 'requestAccess' | 'review' | 'decideAccess' | 'assign' | 'cancel', boolean>;
+  can: Record<'start' | 'submit' | 'requestAccess' | 'review' | 'decideAccess' | 'assign' | 'cancel' | 'edit' | 'complete', boolean>;
 }
 
 const STEPS = [
@@ -334,12 +334,72 @@ function Stepper({ status }: { status: string }) {
   );
 }
 
+/** A super admin changes an open task: what it is, who does and reviews it, and when it is due. */
+function EditTask({ task: t, onClose, onDone }: { task: TaskDetailData; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [staff] = useLoad(() => api<StaffUser[]>('/users'));
+  const [meta] = useLoad(() => api<{ types: string[] }>('/tasks/meta'));
+  const [f, setF] = useState({
+    type: t.type, title: t.title, period: t.period ?? '', assignee_id: t.assignee_id ?? '', reviewer_id: t.reviewer_id ?? '',
+    due_date: t.due_date ?? '', statutory_due: t.statutory_due ?? '', priority: t.priority, estimate_hours: t.estimate_hours?.toString() ?? '', instructions: t.instructions ?? '',
+  });
+  const [err, setErr] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const active = staff?.filter((s) => s.status === 'active') ?? [];
+  const same = f.assignee_id === f.reviewer_id;
+  const save = async () => {
+    setBusy(true); setErr(undefined);
+    const blank = (v: string) => v || null; // an emptied field is cleared
+    try {
+      await api(`/tasks/${t.id}`, { method: 'PUT', body: {
+        type: f.type, title: f.title, period: blank(f.period), assignee_id: f.assignee_id, reviewer_id: f.reviewer_id, due_date: blank(f.due_date),
+        statutory_due: blank(f.statutory_due), priority: f.priority, estimate_hours: f.estimate_hours ? Number(f.estimate_hours) : null, instructions: blank(f.instructions),
+      } });
+      toast('Task updated');
+      onDone();
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Edit task" onClose={onClose} wide description="A new assignee starts afresh: the old one's document access and running timer end."
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} onClick={save} disabled={f.title.trim().length < 3 || !f.assignee_id || !f.reviewer_id || same}>Save</Button></>}>
+      <div className="space-y-5">
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Field label="Type"><Select value={f.type} onChange={set('type')}>{meta?.types.map((x) => <option key={x}>{x}</option>)}</Select></Field>
+          <Field label="Title"><Input value={f.title} onChange={set('title')} /></Field>
+          <Field label="Period" optional><Input value={f.period} onChange={set('period')} /></Field>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Field label="Assign to">
+            <Select value={f.assignee_id} onChange={set('assignee_id')}>
+              {active.filter((s) => s.role === 'employee' || s.role === 'manager').map((s) => <option key={s.id} value={s.id}>{s.name} · {s.role}</option>)}
+            </Select>
+          </Field>
+          <Field label="Reviewer" error={same ? 'The reviewer must be a different person from the assignee.' : undefined}>
+            <Select value={f.reviewer_id} onChange={set('reviewer_id')}>
+              {active.filter((s) => s.role !== 'employee').map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+          </Field>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <Field label="Due date" optional><Input type="date" value={f.due_date} onChange={set('due_date')} /></Field>
+          <Field label="Statutory deadline" optional><Input type="date" value={f.statutory_due} onChange={set('statutory_due')} /></Field>
+          <Field label="Priority"><Select value={f.priority} onChange={set('priority')}>{['low', 'normal', 'high', 'urgent'].map((p) => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}</Select></Field>
+          <Field label="Estimate (h)" optional><Input type="number" min="0" step="0.5" value={f.estimate_hours} onChange={set('estimate_hours')} /></Field>
+        </div>
+        <Field label="Instructions" optional><Textarea value={f.instructions} onChange={set('instructions')} /></Field>
+        <ErrorText error={err} />
+      </div>
+    </Modal>
+  );
+}
+
 export function TaskDetail() {
   const { id } = useParams();
   const toast = useToast();
   const confirm = useConfirm();
   const [t, err, reload] = useLoad(() => api<TaskDetailData>(`/tasks/${id}`), [id]);
-  const [modal, setModal] = useState<null | 'approve' | 'assign'>(null);
+  const [modal, setModal] = useState<null | 'approve' | 'assign' | 'edit'>(null);
 
   const act = async (path: string, body: Record<string, unknown>, ok: string) => {
     try { await api(`/tasks/${id}/${path}`, { body }); toast(ok); setModal(null); reload(); return true; } catch (e) { toast((e as Error).message, 'error'); return false; }
@@ -361,6 +421,8 @@ export function TaskDetail() {
     t.can.review && <Button key="reject" variant="danger" icon={Undo2} onClick={() => withNote('reject', 'Send back for rework', 'What needs fixing?', 'Sent back to the assignee', 'comment', true)}>Send back</Button>,
     t.can.review && <Button key="approve" icon={Check} onClick={() => setModal('approve')}>Approve</Button>,
     t.can.assign && <Button key="assign" icon={Plus} onClick={() => setModal('assign')}>Assign</Button>,
+    t.can.edit && <Button key="edit" variant="secondary" icon={Pencil} onClick={() => setModal('edit')}>Edit</Button>,
+    t.can.complete && !t.can.review && <Button key="complete" variant="secondary" icon={CheckCheck} onClick={() => withNote('complete', 'Mark as completed', 'Why is it done? (kept in the activity)', 'Task marked completed', 'comment')}>Mark completed</Button>,
     t.can.cancel && <Button key="cancel" variant="ghost" icon={Ban} onClick={() => withNote('cancel', 'Cancel task', 'Reason for cancelling', 'Task cancelled', 'comment', true)}>Cancel task</Button>,
   ].filter(Boolean);
 
@@ -421,6 +483,7 @@ export function TaskDetail() {
       </div>
 
       {modal === 'approve' && <ApproveModal onClose={() => setModal(null)} onSave={(b) => act('approve', b, 'Approved. The client has been updated.')} />}
+      {modal === 'edit' && <EditTask task={t} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
       {modal === 'assign' && <TaskForm assignTaskId={t.id} initial={{ type: t.type, title: t.title, instructions: t.instructions ?? '' }} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
     </>
   );

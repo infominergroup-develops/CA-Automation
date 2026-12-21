@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 /**
  * Loads secrets into process.env BEFORE the app's config is read, so keys (MASTER_KEY, OTP_SECRET, SMS
  * creds) never sit in a file on the server. Must not import ./config.ts or anything that does.
@@ -7,6 +11,20 @@
  * INFOMINER_SECRETS_ID to a secret's resource name, this fetches that JSON secret at boot. For local dev
  * and tests, env / .env is used and this does nothing.
  */
+/**
+ * Hosts outside Google Cloud (e.g. DigitalOcean) pass the service-account key as base64 in an env var.
+ * Google's libraries read credentials from a file, so write it to a private temp file before any client starts.
+ */
+export function useKeyFromEnv(): void {
+  const keyB64 = process.env.GOOGLE_CREDENTIALS_BASE64;
+  if (!keyB64 || process.env.GOOGLE_APPLICATION_CREDENTIALS) return;
+  const json = Buffer.from(keyB64, 'base64').toString('utf8');
+  try { JSON.parse(json); } catch { throw new Error('GOOGLE_CREDENTIALS_BASE64 must be a base64-encoded service-account key (JSON).'); }
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gcp-')), 'key.json');
+  fs.writeFileSync(file, json, { mode: 0o600 });
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = file;
+}
+
 export async function loadSecretsIntoEnv(): Promise<void> {
   const id = process.env.INFOMINER_SECRETS_ID;
   if (!id) return; // dev/test, or secrets already mounted into the environment

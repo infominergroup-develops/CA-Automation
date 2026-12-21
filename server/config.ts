@@ -26,6 +26,8 @@ export const config = {
   isProd,
   port: Number(process.env.PORT ?? process.env.API_PORT ?? 3001), // Cloud Run sets PORT
   appOrigin: process.env.APP_ORIGIN ?? 'http://localhost:5173',
+  /** Login emails that become the first super admins, while nobody is one (comma-separated). */
+  superAdminEmails: (process.env.SUPER_ADMIN_EMAILS ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
   masterKey: key('MASTER_KEY'),
   otpSecret: key('OTP_SECRET'),
   dataDir: path.resolve(process.env.DATA_DIR ?? './data'),

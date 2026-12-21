@@ -24,7 +24,9 @@ remote 'fail() { echo "Stopped, nothing changed: $1"; exit 1; }
   mkdir -p /opt/portal && chmod 700 /opt/portal'
 
 echo "== 2. Settings and Google key =="
-printf '%s\n' "APP_ORIGIN=https://$DOMAIN" NODE_ENV=production PORT=3001 OTP_PROVIDER=off \
+# The first super admins' emails: from SUPER_ADMIN_EMAILS here if set, else kept from the server's settings.
+SUPERS="${SUPER_ADMIN_EMAILS:-$(remote "sed -n 's/^SUPER_ADMIN_EMAILS=//p' /opt/portal/.env 2>/dev/null" || true)}"
+printf '%s\n' "APP_ORIGIN=https://$DOMAIN" NODE_ENV=production PORT=3001 OTP_PROVIDER=off "SUPER_ADMIN_EMAILS=$SUPERS" \
   "GOOGLE_CLOUD_PROJECT=$PROJECT_ID" "DOCS_BUCKET=$PROJECT_ID-documents" \
   "INFOMINER_SECRETS_ID=projects/$PROJECT_ID/secrets/infominer-secrets" \
   | remote 'umask 077; cat > /opt/portal/.env'

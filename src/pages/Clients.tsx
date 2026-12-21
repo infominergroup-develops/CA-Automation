@@ -25,7 +25,7 @@ interface Company {
 const splitGstins = (s: string) => [...new Set(s.toUpperCase().split(/[\s,;]+/).filter(Boolean))];
 
 const Waiting = () => <Badge tone="amber" dot>Waiting for approval</Badge>;
-export interface StaffUser { id: string; role: string; name: string; email: string; mobile: string; status: string; designation?: string | null; username?: string | null }
+export interface StaffUser { id: string; role: string; name: string; email: string; mobile: string; status: string; designation?: string | null; username?: string | null; super_admin?: boolean }
 
 /** The client group, only when it is not just the company's own name again (it defaults to that). */
 export const groupIfOther = (c: { legal_name: string; group_name: string }) =>

@@ -10,7 +10,8 @@ import type { StaffUser } from './Clients';
 import { ChangePassword } from '../components/ChangePassword';
 import { EditLogin, SetPassword, type Login } from '../components/LoginTools';
 
-const ROLE_TONE = { director: 'ink', manager: 'brand', employee: 'slate' } as const;
+const ROLE_TONE = { super_admin: 'blue', director: 'ink', manager: 'brand', employee: 'slate' } as const;
+const ROLE_LABEL = (s: { role: string; super_admin?: boolean }) => (s.super_admin ? 'Super admin' : s.role[0].toUpperCase() + s.role.slice(1));
 
 export function Team() {
   const u = useUser();
@@ -47,14 +48,14 @@ export function Team() {
             {rows.map((s) => (
               <tr key={s.id} className="hover:bg-slate-50/70">
                 <Td><span className="flex items-center gap-3"><Avatar name={s.name} /><span className="font-semibold text-ink">{s.name}{s.id === u.id && <span className="text-xs font-normal text-slate-400"> (you)</span>}{s.designation && <span className="block text-xs font-normal text-slate-500">{s.designation}</span>}</span></span></Td>
-                <Td><Badge tone={ROLE_TONE[s.role as keyof typeof ROLE_TONE] ?? 'slate'}>{s.role[0].toUpperCase() + s.role.slice(1)}</Badge></Td>
+                <Td><Badge tone={ROLE_TONE[(s.super_admin ? 'super_admin' : s.role) as keyof typeof ROLE_TONE] ?? 'slate'}>{ROLE_LABEL(s)}</Badge></Td>
                 <Td>{s.username && <div className="font-mono text-xs text-ink">{s.username}</div>}<div className="text-ink">{s.email}</div><div className="text-xs text-slate-500 tabular-nums">{s.mobile}</div></Td>
                 <Td className="text-slate-600 whitespace-nowrap">{fmtDate(s.created_at)}</Td>
                 <Td><StatusBadge status={s.status} /></Td>
                 <Td className="text-right whitespace-nowrap">
-                  {u.role === 'director' && <Button size="sm" variant="ghost" onClick={() => setEditing({ ...s, username: s.username ?? null })}>Edit</Button>}
-                  {u.role === 'director' && s.id !== u.id && <Button size="sm" variant="ghost" onClick={() => setSettingPassword(s)}>Set password</Button>}
-                  {u.role === 'director' && s.id !== u.id && <Button size="sm" variant={s.status === 'active' ? 'danger' : 'secondary'} onClick={() => toggle(s)}>{s.status === 'active' ? 'Disable' : 'Enable'}</Button>}
+                  {u.role === 'director' && (!s.super_admin || u.super_admin) && <Button size="sm" variant="ghost" onClick={() => setEditing({ ...s, username: s.username ?? null })}>Edit</Button>}
+                  {u.role === 'director' && (!s.super_admin || u.super_admin) && s.id !== u.id && <Button size="sm" variant="ghost" onClick={() => setSettingPassword(s)}>Set password</Button>}
+                  {u.role === 'director' && (!s.super_admin || u.super_admin) && s.id !== u.id && <Button size="sm" variant={s.status === 'active' ? 'danger' : 'secondary'} onClick={() => toggle(s)}>{s.status === 'active' ? 'Disable' : 'Enable'}</Button>}
                 </Td>
               </tr>
             ))}
@@ -90,7 +91,7 @@ function AddStaff({ onClose, onDone }: { onClose: () => void; onDone: () => void
       <div className="space-y-4">
         <Field label="Full name"><Input value={f.name} onChange={set('name')} /></Field>
         {u.role === 'director' && (
-          <Field label="Role"><Select value={f.role} onChange={set('role')}><option value="employee">Employee</option><option value="manager">Manager</option><option value="director">Director</option></Select></Field>
+          <Field label="Role"><Select value={f.role} onChange={set('role')}><option value="employee">Employee</option><option value="manager">Manager</option><option value="director">Director</option>{u.super_admin && <option value="super_admin">Super admin</option>}</Select></Field>
         )}
         <div className="grid sm:grid-cols-2 gap-4">
           <Field label="Work email"><Input type="email" value={f.email} onChange={set('email')} /></Field>

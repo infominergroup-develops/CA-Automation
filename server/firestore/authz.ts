@@ -20,6 +20,7 @@ export function companyScope(u: SessionUser): Promise<string[] | null> {
 }
 
 async function computeScope(u: SessionUser): Promise<string[] | null> {
+  if (u.super_admin) return null; // super admins can step into any task
   switch (u.role) {
     case 'director':
       return null;
@@ -109,7 +110,7 @@ export async function loadTask(u: SessionUser, taskId: string): Promise<TaskDoc>
 
 /** Who may assign, grant access, and approve: a Director, or the manager who reviews or created the task. */
 export function isTaskOwner(u: SessionUser, t: TaskDoc): boolean {
-  return u.role === 'director' || (u.role === 'manager' && (t.reviewer_id === u.id || t.created_by === u.id));
+  return u.role === 'director' || !!u.super_admin || (u.role === 'manager' && (t.reviewer_id === u.id || t.created_by === u.id));
 }
 
 // shortcut: loads every user/company to resolve names (no joins in Firestore); fine for one firm, page or cache past a few thousand.

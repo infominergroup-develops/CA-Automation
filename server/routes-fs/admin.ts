@@ -47,7 +47,7 @@ adminRouter.get('/users', requireRole('director', 'manager', 'employee'), h(asyn
 
 const newStaff = z.object({
   name: zName(120).pipe(z.string().min(2)),
-  role: z.enum(['director', 'manager', 'employee']),
+  role: z.enum(['super_admin', 'director', 'manager', 'employee']),
   email: zEmail,
   mobile: zMobile,
   password: z.string().min(12).max(200),
@@ -57,10 +57,12 @@ const newStaff = z.object({
 adminRouter.post('/users', requireRole('director', 'manager'), h(async (req, res) => {
   const b = parse(newStaff, req.body);
   if (req.user!.role === 'manager' && b.role !== 'employee') throw new HttpError(403, 'Managers can only add employees.');
+  if (b.role === 'super_admin' && !req.user!.super_admin) throw new HttpError(403, 'Only a super admin can add a super admin.', 'forbidden');
   const problem = passwordProblem(b.password);
   if (problem) throw new HttpError(400, problem);
-  const { id: userId, username } = await createStaffLogin({ ...b, createdBy: req.user!.id })
+  const { id: userId, username } = await createStaffLogin({ ...b, role: b.role === 'super_admin' ? 'director' : b.role, createdBy: req.user!.id })
     .catch((e) => duplicate(e, 'This username is taken. Choose another.'));
+  if (b.role === 'super_admin') await db.collection(C.users).doc(userId).update({ super_admin: true });
   await auditReq(req, { action: 'user.created', objectType: 'user', objectId: userId, details: { role: b.role, username } });
   res.status(201).json({ id: userId, username });
 }));

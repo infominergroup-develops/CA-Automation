@@ -164,7 +164,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <Avatar name={u.name} />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold text-ink truncate">{u.name}</div>
-            <div className="text-xs text-slate-500 capitalize">{u.role}</div>
+            <div className="text-xs text-slate-500 capitalize">{u.super_admin ? 'Super admin' : u.role}</div>
           </div>
           {(u.role !== 'client' || clientPassword) && (
             <button onClick={() => setChangingPw(true)} className="grid place-items-center size-9 rounded-full text-slate-500 hover:bg-white hover:text-ink hover:shadow-card transition-all duration-300" aria-label="Change my password" title="Change my password"><KeyRound className="size-[18px]" /></button>

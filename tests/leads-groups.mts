@@ -9,7 +9,7 @@ import { createApp } from '../server/firestore/app.ts';
 import { db } from '../server/firestore/client.ts';
 import { C, type ClientGroupDoc, type CompanyDoc, type UserDoc } from '../server/firestore/types.ts';
 import { getById } from '../server/firestore/store.ts';
-import { createStaffUser } from '../server/firestore/users.ts';
+import { createStaffUser, ensureSuperAdmins } from '../server/firestore/users.ts';
 import { ensureSettingDefaults } from '../server/firestore/settings.ts';
 import { ensureCategories } from '../server/firestore/documents.ts';
 
@@ -25,8 +25,12 @@ const dirId = await createStaffUser({ role: 'director', name: 'Krishna', email: 
 const mgrId = await createStaffUser({ role: 'manager', name: 'Ambrish', email: 'a@firm.test', mobile: '9000000002', password: PW });
 const empId = await createStaffUser({ role: 'employee', name: 'Deepak', email: 'd@firm.test', mobile: '9000000003', password: PW });
 const emp2Id = await createStaffUser({ role: 'employee', name: 'Vivek', email: 'v@firm.test', mobile: '9000000004', password: PW });
-const saId = await createStaffUser({ role: 'director', name: 'Eshan', email: 'e@firm.test', mobile: '9000000005', password: PW });
-await db.collection(C.users).doc(saId).update({ super_admin: true }); // as scripts/set-super-admin.ts does
+const saId = await createStaffUser({ role: 'manager', name: 'Eshan', email: 'e@firm.test', mobile: '9000000005', password: PW });
+// The first super admins come from SUPER_ADMIN_EMAILS at start-up, while nobody is one.
+const firstRun = await ensureSuperAdmins(['e@firm.test', 'nobody@firm.test']);
+const eshanDoc = await getById<UserDoc>(C.users, saId);
+const startUp = firstRun.made.join() === saId && firstRun.skipped === 1 && eshanDoc?.super_admin === true && eshanDoc.role === 'director';
+const secondRun = await ensureSuperAdmins(['k@firm.test']); // someone is one already: nothing more is given
 
 const server = createApp().listen(0);
 await new Promise((r) => server.once('listening', r));
@@ -53,6 +57,9 @@ try {
   await sa.login('staff', 'e@firm.test', PW);
   await dir.login('staff', 'k@firm.test', PW); await mgr.login('staff', 'a@firm.test', PW);
   await emp.login('staff', 'd@firm.test', PW); await emp2.login('staff', 'v@firm.test', PW);
+
+  check('start-up makes the named email a super admin (a director), skipping an unknown email', startUp, { firstRun, eshanDoc });
+  check('once someone is a super admin, the emails give nothing more', secondRun.made.length === 0 && !(await getById<UserDoc>(C.users, dirId))?.super_admin);
 
   /* ---------- One login for several firms ---------- */
   const a = await dir.post('/api/clients', { group_name: 'Gupta Family', company: { legal_name: 'Gupta Traders', manager_id: mgrId }, contact: { name: 'Raj Gupta', mobile: '9876500001', email: 'raj@gupta.test', password: 'clientpass123' } });
@@ -122,6 +129,29 @@ try {
   check('employees get group ids too (for the group option)', Array.isArray(empList) && empList.every((c) => c.group_id), empList);
   const gt = await dir.post('/api/tasks', { group_id: a.data.groupId, type: 'GST return', title: 'GSTR-3B Oct 2026', frequency: 'monthly', period: 'October 2026', assignee_id: empId, reviewer_id: mgrId });
   check('one task per firm in the group', gt.status === 201 && gt.data.ids.length === 3, gt.data);
+
+  /* ---------- Super admins edit, complete and end any task ---------- */
+  const [t1, t2, t3] = gt.data.ids as string[];
+  check('a director cannot edit a task', (await dir.put(`/api/tasks/${t1}`, { title: 'Changed by director' })).status === 403);
+  check('an employee cannot edit a task', (await emp.put(`/api/tasks/${t1}`, { title: 'Changed by employee' })).status === 403);
+  check('the task page offers edit and complete only to a super admin',
+    (await sa.get(`/api/tasks/${t1}`)).data.can.edit === true && (await sa.get(`/api/tasks/${t1}`)).data.can.complete === true && (await dir.get(`/api/tasks/${t1}`)).data.can.edit === false);
+  check('assignee and reviewer still differ', (await sa.put(`/api/tasks/${t1}`, { assignee_id: mgrId })).status === 400);
+  const ed = await sa.put(`/api/tasks/${t1}`, { title: 'GSTR-3B Oct 2026 (revised)', due_date: '2026-11-20', assignee_id: emp2Id, priority: 'urgent' });
+  check('super admin edits a task', ed.status === 200, ed.data);
+  const after1 = (await sa.get(`/api/tasks/${t1}`)).data;
+  check('the change shows, with a note in the activity', after1.title === 'GSTR-3B Oct 2026 (revised)' && after1.due_date === '2026-11-20' && after1.assignee_id === emp2Id
+    && after1.priority === 'urgent' && after1.events.some((e: any) => e.comment?.startsWith('Changed') && e.actor === 'Eshan'), after1);
+  check('the edit is audited', (await db.collection(C.audit).where('action', '==', 'task.edited').get()).size === 1);
+  check('clearing a date works', (await sa.put(`/api/tasks/${t1}`, { due_date: null })).status === 200 && (await sa.get(`/api/tasks/${t1}`)).data.due_date === null);
+  check('a director cannot mark it completed', (await dir.post(`/api/tasks/${t2}/complete`, { comment: 'Filed already' })).status === 403);
+  check('a reason is needed', (await sa.post(`/api/tasks/${t2}/complete`, {})).status === 400);
+  check('super admin marks a task completed before it is submitted', (await sa.post(`/api/tasks/${t2}/complete`, { comment: 'Filed already by the client' })).status === 200
+    && (await sa.get(`/api/tasks/${t2}`)).data.status === 'approved');
+  check('...only once', (await sa.post(`/api/tasks/${t2}/complete`, { comment: 'Again' })).status === 409);
+  check('a closed task cannot be edited', (await sa.put(`/api/tasks/${t2}`, { title: 'Too late now' })).status === 409);
+  check('super admin ends a task', (await sa.post(`/api/tasks/${t3}/cancel`, { comment: 'Not needed this month' })).status === 200
+    && (await sa.get(`/api/tasks/${t3}`)).data.status === 'cancelled');
 
   /* ---------- Leads ---------- */
   check('me: director manages leads', (await dir.get('/api/auth/me')).data.user.leads === 'manage');
@@ -196,6 +226,22 @@ try {
   check('super admin sets an employee\'s clients at once', (await sa.put(`/api/users/${empId}/clients`, { company_ids: [a.data.companyId] })).status === 200);
   check('manager sees client access fields in the staff list', ((await mgr.get('/api/users')).data as { id: string; client_ids?: string[] }[]).find((u) => u.id === empId)?.client_ids?.length === 1);
   check('requests are audited', (await db.collection(C.audit).where('action', '==', 'change_request.created').get()).size >= 7);
+
+  /* ---------- Super admin is a role, given in the portal by super admins only ---------- */
+  const rahulId = await createStaffUser({ role: 'employee', name: 'Rahul', email: 'r@firm.test', mobile: '9000000006', password: PW });
+  check('a director cannot give the Super admin role', (await dir.put(`/api/users/${rahulId}/role`, { role: 'super_admin' })).status === 403);
+  check('a director cannot change a super admin\'s role', (await dir.put(`/api/users/${saId}/role`, { role: 'manager' })).status === 403);
+  check('a super admin cannot change their own role', (await sa.put(`/api/users/${saId}/role`, { role: 'director' })).status === 400);
+  check('a super admin makes Rahul a super admin', (await sa.put(`/api/users/${rahulId}/role`, { role: 'super_admin' })).status === 200);
+  const rahul = ((await sa.get('/api/rights')).data as { id: string; role: string; super_admin: boolean }[]).find((p) => p.id === rahulId);
+  check('...stored as a director with the role', rahul?.role === 'director' && rahul.super_admin === true, rahul);
+  check('...and the staff list says so', ((await dir.get('/api/users')).data as { id: string; super_admin: boolean }[]).find((p) => p.id === rahulId)?.super_admin === true);
+  check('making a super admin a manager takes the role away', (await sa.put(`/api/users/${rahulId}/role`, { role: 'manager' })).status === 200
+    && !(await getById<UserDoc>(C.users, rahulId))?.super_admin && (await getById<UserDoc>(C.users, rahulId))?.role === 'manager');
+  const newSa = { name: 'Neha Super', role: 'super_admin', email: 'n@firm.test', mobile: '9000000007', password: 'neha super pass 1' };
+  check('a director cannot add a super admin', (await dir.post('/api/users', newSa)).status === 403);
+  const added = await sa.post('/api/users', newSa);
+  check('a super admin adds one', added.status === 201 && (await getById<UserDoc>(C.users, added.data.id))?.super_admin === true, added.data);
 
   /* ---------- Directors set anyone's password ---------- */
   const NEW = 'deepak reset pass 7';
