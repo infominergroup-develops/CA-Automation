@@ -230,7 +230,7 @@ export function Alert({ tone = 'error', title, children }: { tone?: 'error' | 's
 export function ErrorText({ error }: { error: unknown }) {
   if (!error) return null;
   const msg = error instanceof ApiError || error instanceof Error ? error.message : String(error);
-  return <Alert tone="error">{msg}</Alert>;
+  return <Alert tone={error instanceof ApiError && error.code === 'approval_pending' ? 'info' : 'error'}>{msg}</Alert>;
 }
 
 export function EmptyState({ icon: Icon, title, children, action }: { icon: LucideIcon; title: string; children?: ReactNode; action?: ReactNode }) {

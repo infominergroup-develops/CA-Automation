@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Building2, ChevronRight, ClipboardList, FileUp, Plus, Search, Send, Trash2, UserPlus, Users } from 'lucide-react';
-import { api, fmtDate } from '../api';
+import { Building2, ChevronRight, ClipboardList, FileUp, Layers, Plus, Search, Send, Trash2, UserPlus, Users } from 'lucide-react';
+import { api, fmtDate, isPending } from '../api';
 import { useClientPassword, useHasClientMaster, useHasTally, useUser } from '../auth';
 import { DocumentsPanel } from '../components/DocumentsPanel';
 import { GSTIN_RE, stateOf } from '../gst';
@@ -44,16 +44,19 @@ export function Clients() {
   const [types] = useLoad(() => (hasMaster ? api<{ id: string; name: string }[]>('/work-types') : Promise.resolve([])));
   const workName = (id: string) => types?.find((t) => t.id === id)?.name ?? id;
   const [importing, setImporting] = useState(false);
+  const [grouping, setGrouping] = useState(false);
   const shown = rows?.filter((c) => `${c.legal_name} ${c.group_name} ${(c.gstins ?? []).join(' ')} ${c.pan ?? ''}`.toLowerCase().includes(q.toLowerCase())
     && (!work || c.work_types?.includes(work)));
   return (
     <>
       <PageHeader title="Clients" subtitle={employee ? 'Clients you added or have an open task for.' : 'Every client company of the firm.'}
         actions={<>
+          {!employee && <Button variant="secondary" icon={Layers} onClick={() => setGrouping(true)}>Make a client group</Button>}
           {!employee && <Button variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>Import from Excel</Button>}
           <Button icon={Plus} onClick={() => setAdding(true)}>New client</Button>
         </>} />
       {importing && <ImportClients onClose={() => { setImporting(false); reload(); }} />}
+      {grouping && <MakeGroup companies={rows ?? []} onClose={() => setGrouping(false)} onDone={() => { setGrouping(false); reload(); }} />}
       <Card padded={false} title={`${rows?.length ?? '–'} companies`} actions={<>
         <div className="relative">
           <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden />
@@ -128,7 +131,7 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
   const [existing] = useLoad(() => (managerial ? api<Company[]>('/companies') : Promise.resolve([] as Company[])));
   const groups = clientGroups(existing ?? []);
   const [intoGroup, setIntoGroup] = useState('');
-  const [f, setF] = useState({ group_name: '', legal_name: '', constitution: '', pan: '', gstin: '', tally_name: '', manager_id: '', name: '', mobile: '', email: '', password: '', username: '' });
+  const [f, setF] = useState({ legal_name: '', constitution: '', pan: '', gstin: '', tally_name: '', manager_id: '', name: '', mobile: '', email: '', password: '', username: '' });
   const hasMaster = useHasClientMaster();
   const [types] = useLoad(() => (hasMaster ? api<{ id: string; name: string }[]>('/work-types') : Promise.resolve([])));
   const [work, setWork] = useState<string[]>([]);
@@ -143,13 +146,13 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
     try {
       const company = { legal_name: f.legal_name, constitution: f.constitution || undefined, pan: f.pan, gstin: splitGstins(f.gstin)[0] ?? '', gstins: splitGstins(f.gstin).slice(1), tally_name: f.tally_name || undefined, manager_id: f.manager_id || undefined };
       if (intoGroup) {
-        await api(`/clients/${intoGroup}/companies`, { body: { ...company, ...(work.length && { work_types: work }) } });
-        toast(`${f.legal_name} added to ${groups.find((g) => g.id === intoGroup)?.name}. Its logins open this firm too.`);
+        await api(`/clients/${intoGroup}/companies`, { body: { ...company, ...(work.length && { work_types: work }) } }).then(
+          () => toast(`${f.legal_name} added to ${groups.find((g) => g.id === intoGroup)?.name}. Its logins open this firm too.`),
+          (e) => { if (!isPending(e)) throw e; toast(e.message, 'info'); });
         return onDone();
       }
       const made = await api<{ username: string | null; pending: boolean }>('/clients', {
         body: {
-          group_name: f.group_name || f.legal_name,
           company,
           ...(withLogin && { contact: { name: f.name, mobile: f.mobile, email: f.email, username: f.username.trim(), ...(clientPassword && { password: f.password }) } }),
           ...(work.length && { work_types: work }),
@@ -176,12 +179,11 @@ function NewClient({ onClose, onDone }: { onClose: () => void; onDone: () => voi
                   setIntoGroup(e.target.value);
                   setF({ ...f, manager_id: existing?.find((c) => c.group_id === e.target.value && c.manager_id)?.manager_id ?? f.manager_id });
                 }}>
-                  <option value="">A new client group</option>
+                  <option value="">None: a client on its own</option>
                   {groups.map((g) => <option key={g.id} value={g.id}>{g.name} · {g.count} {g.count === 1 ? 'firm' : 'firms'}</option>)}
                 </Select>
               </Field>
             )}
-            {!intoGroup && <Field label={managerial && groups.length ? 'New group name' : 'Client group'} optional hint="Owner or family group. Defaults to the company name."><Input value={f.group_name} onChange={set('group_name')} /></Field>}
             <Field label="Constitution">
               <Select value={f.constitution} onChange={set('constitution')}>
                 <option value="">Choose…</option>
@@ -256,7 +258,7 @@ function ChangeGroup({ company, onClose, onDone }: { company: Company; onClose: 
       await api(`/companies/${company.id}/group`, { method: 'PUT', body: { group_id: to } });
       toast(`${company.legal_name} is now in ${groups.find((g) => g.id === to)?.name}`);
       onDone();
-    } catch (e) { setErr(e); } finally { setBusy(false); }
+    } catch (e) { if (isPending(e)) { toast((e as Error).message, 'info'); onDone(); } else setErr(e); } finally { setBusy(false); }
   };
   return (
     <Modal title={`Change ${company.legal_name}'s group`} onClose={onClose}
@@ -268,6 +270,51 @@ function ChangeGroup({ company, onClose, onDone }: { company: Company; onClose: 
             <option value="">Choose a group</option>
             {groups.map((g) => <option key={g.id} value={g.id}>{g.name} · {g.count} {g.count === 1 ? 'firm' : 'firms'}</option>)}
           </Select>
+        </Field>
+        <ErrorText error={err} />
+      </div>
+    </Modal>
+  );
+}
+
+/** Puts two or more firms of one owner or family into a new client group, so one login can open them all. */
+function MakeGroup({ companies, onClose, onDone }: { companies: Company[]; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState('');
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>();
+  const shown = companies.filter((c) => `${c.legal_name} ${c.group_name} ${c.pan ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const save = async () => {
+    setBusy(true); setErr(undefined);
+    try {
+      await api('/client-groups', { body: { name: name.trim(), company_ids: picked } });
+      toast(`Client group ${name.trim()} made with ${picked.length} firms`);
+      onDone();
+    } catch (e) { if (isPending(e)) { toast((e as Error).message, 'info'); onDone(); } else setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Make a client group" onClose={onClose}
+      description="For an owner or family with several firms. A group needs at least two clients. Each firm leaves the group it is in now; logins of a group left empty move to the new one."
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button busy={busy} disabled={name.trim().length < 2 || picked.length < 2} onClick={save}>Make group</Button></>}>
+      <div className="space-y-4">
+        <Field label="Group name"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} placeholder="e.g. Gupta Family" /></Field>
+        <Field label={`Clients (${picked.length} chosen, at least 2)`}>
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or PAN" aria-label="Search clients" className="mb-2" />
+          <ul className="max-h-72 overflow-y-auto rounded-xl ring-1 ring-ink/10 divide-y divide-line">
+            {shown.map((c) => (
+              <li key={c.id}>
+                <label className="flex items-center gap-3 px-4 py-2.5 hover:bg-slate-50 cursor-pointer">
+                  <input type="checkbox" className="size-4 accent-brand-500" checked={picked.includes(c.id)} onChange={() => toggle(c.id)} />
+                  <span className="text-sm text-ink">{c.legal_name}</span>
+                  {groupIfOther(c) && <span className="text-xs text-slate-500">now in {c.group_name}</span>}
+                </label>
+              </li>
+            ))}
+            {!shown.length && <li className="px-4 py-3 text-sm text-slate-500">Nothing matches.</li>}
+          </ul>
         </Field>
         <ErrorText error={err} />
       </div>

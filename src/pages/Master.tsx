@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Briefcase, FolderPlus, IdCard, ListChecks, Pencil, Plus, Search, ShieldCheck, Trash2, UserCheck, Users, X, type LucideIcon } from 'lucide-react';
-import { api } from '../api';
+import { Briefcase, ClipboardCheck, FolderPlus, IdCard, ListChecks, Pencil, Plus, Search, ShieldCheck, Trash2, UserCheck, Users, X, type LucideIcon } from 'lucide-react';
+import { api, fmtDateTime } from '../api';
 import { useUser, type Rights } from '../auth';
 import { groupIfOther } from './Clients';
 import {
-  Badge, Button, Card, EmptyState, ErrorText, Field, Input, LoadingRows, PageHeader, Select, Table, Td, useConfirm, useLoad, useToast,
+  Alert, Badge, Button, Card, EmptyState, ErrorText, Field, Input, LoadingRows, PageHeader, Select, Table, Td, useConfirm, useLoad, useToast,
 } from '../components/ui';
 
 interface Client { id: string; legal_name: string; group_name: string; work_types: string[] }
@@ -14,7 +14,7 @@ interface ClientSet { id: string; name: string; company_ids: string[]; member_id
 interface Staff { id: string; name: string; role: string; status: string; client_ids?: string[]; designation_id?: string | null; all_clients?: boolean }
 interface Designation { id: string; name: string }
 
-type Section = 'work' | 'tasks' | 'groups' | 'staff' | 'titles' | 'rights';
+type Section = 'work' | 'tasks' | 'groups' | 'staff' | 'titles' | 'rights' | 'approvals';
 const SECTIONS: { group: string; items: { id: Section; label: string; hint: string; icon: LucideIcon }[] }[] = [
   { group: 'Work', items: [
     { id: 'work', label: 'Work types', hint: 'What we do for each client', icon: Briefcase },
@@ -26,22 +26,17 @@ const SECTIONS: { group: string; items: { id: Section; label: string; hint: stri
     { id: 'titles', label: 'Designations', hint: 'Job titles', icon: IdCard },
   ] },
   { group: 'Permissions', items: [
-    { id: 'rights', label: 'Roles & rights', hint: 'Roles, file rights, Masters', icon: ShieldCheck },
+    { id: 'rights', label: 'Roles & rights', hint: 'Roles and file rights', icon: ShieldCheck },
+    { id: 'approvals', label: 'Approvals', hint: 'Changes waiting for a super admin', icon: ClipboardCheck },
   ] },
 ];
 
-/** Directors, and managers given the Masters, see every master; other managers only the task names, which they keep too. */
+/**
+ * The masters, one section at a time, picked from a side list (a row of buttons on a phone). Super admins change them
+ * directly; directors and managers see them and their changes wait for a super admin's approval.
+ */
 export function ClientMaster() {
-  return useUser().masters ? <AllMasters /> : (
-    <>
-      <PageHeader title="Masters" subtitle="Task names to pick from when scheduling work and when employees add their own tasks." />
-      <TaskNames />
-    </>
-  );
-}
-
-/** The masters, one section at a time, picked from a side list (a row of buttons on a phone). */
-function AllMasters() {
+  const superAdmin = !!useUser().super_admin;
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') ?? 'work') as Section;
   const [clients, e1, reloadClients] = useLoad(() => api<Client[]>('/companies'));
@@ -55,6 +50,7 @@ function AllMasters() {
   return (
     <>
       <PageHeader title="Masters" subtitle="The lists and permissions the rest of the portal uses." />
+      {!superAdmin && <div className="mb-5"><Alert tone="info">Only a super admin changes the Masters. What you change here is sent to a super admin, and applies once they approve it. See Approvals.</Alert></div>}
       <ErrorText error={e1 || e2 || e3 || e4 || e5} />
       <div className="grid lg:grid-cols-[15rem_1fr] gap-6 items-start">
         <nav aria-label="Masters" className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:gap-5 lg:overflow-visible lg:sticky lg:top-4">
@@ -85,7 +81,8 @@ function AllMasters() {
                 : tab === 'groups' ? <Groups clients={clients} sets={sets} team={team} onChange={reloadSets} />
                   : tab === 'staff' ? <EmployeeAccess clients={clients} sets={sets} staff={team} onChange={reloadStaff} />
                     : tab === 'titles' ? <Designations titles={titles} staff={staff.filter((s) => s.status === 'active')} onChange={() => { reloadTitles(); reloadStaff(); }} />
-                      : <RolesAndRights onChange={reloadStaff} />}
+                      : tab === 'approvals' ? <Approvals onChange={() => { reloadClients(); reloadTypes(); reloadSets(); reloadStaff(); reloadTitles(); }} />
+                        : <RolesAndRights onChange={reloadStaff} />}
         </div>
       </div>
     </>
@@ -410,7 +407,7 @@ function Designations({ titles, staff, onChange }: { titles: Designation[]; staf
   );
 }
 
-interface Person { id: string; name: string; role: string; status: string; email: string | null; username: string | null; group_name: string | null; rights: Rights; custom: boolean; masters?: boolean }
+interface Person { id: string; name: string; role: string; status: string; email: string | null; username: string | null; group_name: string | null; rights: Rights; custom: boolean; super_admin?: boolean }
 const RIGHT_LABEL: Record<keyof Rights, string> = {
   view: 'View', edit: 'Review', move: 'Move files', moveFolder: 'Move folders', renameFile: 'Rename files', renameFolder: 'Rename folders',
   download: 'Download', downloadFolder: 'Download folders', delete: 'Delete files', deleteFolder: 'Delete folders',
@@ -455,8 +452,6 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
     setTicked(latest.current);
     save(() => api(`/users/${p.id}/rights`, { method: 'PUT', body: { rights: next } }));
   };
-  const giveMasters = (p: Person, on: boolean) => save(async () => { await api(`/users/${p.id}/masters`, { method: 'PUT', body: { on } }); onChange(); },
-    on ? `${p.name} can now keep the Masters` : `${p.name} no longer keeps the Masters`);
   const reset = (p: Person) => { forget(p.id); save(() => api(`/users/${p.id}/rights`, { method: 'PUT', body: { rights: null } }), `${p.name} is back to the ${p.role} default`); };
   const setRole = async (p: Person, role: string) => {
     if (await confirm({ title: `Make ${p.name} a ${role}?`, body: `Their file rights go back to the ${role} default. ${role === 'director' ? 'A director can do everything, including deleting files and changing other people\u2019s roles.' : ''}`, confirmLabel: `Make ${role}` })) {
@@ -479,7 +474,8 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
   const resetCell = (p: Person) => (
     <Td className="text-right whitespace-nowrap">{p.custom && <Button size="sm" variant="ghost" onClick={() => reset(p)}>Back to default</Button>}</Td>
   );
-  const director = me.role === 'director';
+  const superAdmin = !!me.super_admin;
+  const canSetRole = superAdmin || me.role === 'director';
   const segment = (v: typeof show, label: string, n: number) => (
     <button type="button" aria-pressed={show === v} onClick={() => setShow(v)}
       className={`h-8 px-3.5 rounded-full text-sm font-medium ${show === v ? 'bg-white text-ink shadow-card ring-1 ring-ink/[0.06]' : 'text-slate-600 hover:text-ink'}`}>
@@ -499,32 +495,26 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
               <div key={r} className="flex gap-2"><dt className="font-semibold text-ink shrink-0">{r === 'delete' && show === 'client' ? 'Delete own uploads' : RIGHT_LABEL[r]}</dt>
                 <dd>{r === 'delete' && show === 'client' ? 'Remove files they uploaded, within 24 hours.' : RIGHT_MEANS[r]}</dd></div>
             ))}
-            {show === 'staff' && <div className="flex gap-2"><dt className="font-semibold text-ink shrink-0">Masters</dt><dd>A manager may keep these Masters. Only directors give it.</dd></div>}
+            {show === 'staff' && <div className="flex gap-2"><dt className="font-semibold text-ink shrink-0">Super admin</dt><dd>Keeps the Masters and approves others&rsquo; changes. Set only by the firm&rsquo;s IT, not from this page.</dd></div>}
           </dl>
         </details>
       </div>
       {err !== undefined && <div className="px-5 pb-3"><ErrorText error={err} /></div>}
       {show === 'staff' ? (!staff.length ? <EmptyState icon={Users} title="Nothing matches" /> : (
-        <Table head={['Name', 'Role', <span key="m" className="block text-center">Masters</span>, ...STAFF_RIGHTS.map((r) => <span key={r} title={RIGHT_MEANS[r]} className="block text-center">{RIGHT_LABEL[r]}</span>), '']}>
+        <Table head={['Name', 'Role', ...STAFF_RIGHTS.map((r) => <span key={r} title={RIGHT_MEANS[r]} className="block text-center">{RIGHT_LABEL[r]}</span>), '']}>
           {staff.map((p) => {
             const self = p.id === me.id;
             return (
               <tr key={p.id} className="hover:bg-slate-50/70">
-                <Td><div className="font-semibold text-ink whitespace-nowrap">{p.name}{self && <span className="text-xs font-normal text-slate-400"> (you)</span>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
+                <Td><div className="font-semibold text-ink whitespace-nowrap">{p.name}{self && <span className="text-xs font-normal text-slate-400"> (you)</span>}{p.super_admin && <> <Badge tone="brand">Super admin</Badge></>}</div><div className="text-xs text-slate-500">{p.username ?? p.email}</div></Td>
                 <Td>
-                  {director && !self ? (
+                  {canSetRole && !self ? (
                     <Select value={p.role} onChange={(e) => setRole(p, e.target.value)} aria-label={`Role for ${p.name}`} className="w-36! min-w-36">
                       {['director', 'manager', 'employee'].map((r) => <option key={r} value={r}>{title(r)}</option>)}
                     </Select>
                   ) : <Badge tone={p.role === 'director' ? 'ink' : p.role === 'manager' ? 'brand' : 'slate'}>{title(p.role)}</Badge>}
                 </Td>
-                <Td className="text-center">
-                  {p.role === 'employee' ? <span className="text-slate-300">—</span> : (
-                    <input type="checkbox" className="size-4 accent-brand-500 disabled:opacity-40" aria-label={`Masters for ${p.name}`}
-                      checked={!!p.masters} disabled={!director || p.role === 'director'} onChange={(e) => giveMasters(p, e.target.checked)} />
-                  )}
-                </Td>
-                {STAFF_RIGHTS.map((r) => box(p, r, p.role === 'director' || (self && !director)))}
+                {STAFF_RIGHTS.map((r) => box(p, r, p.role === 'director' || (self && !superAdmin)))}
                 {resetCell(p)}
               </tr>
             );
@@ -542,6 +532,62 @@ function RolesAndRights({ onChange }: { onChange: () => void }) {
           ))}
         </Table>
       ))}
+    </Card>
+  );
+}
+
+interface ChangeRequest {
+  id: string; label: string; requested_by_name: string; created_at: string; status: 'pending' | 'approving' | 'approved' | 'rejected';
+  decided_by_name?: string | null; decided_at?: string | null; note?: string | null;
+}
+const STATUS: Record<ChangeRequest['status'], [string, 'amber' | 'green' | 'red']> = {
+  pending: ['Waiting', 'amber'], approving: ['Applying', 'amber'], approved: ['Approved', 'green'], rejected: ['Turned down', 'red'],
+};
+
+/** Changes to the Masters and client groups that wait for a super admin. Super admins approve or turn them down; others see their own. */
+function Approvals({ onChange }: { onChange: () => void }) {
+  const superAdmin = !!useUser().super_admin;
+  const [rows, err, reload] = useLoad(() => api<ChangeRequest[]>('/change-requests'));
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [fail, setFail] = useState<unknown>();
+  const decide = async (r: ChangeRequest, decision: 'approve' | 'reject') => {
+    let note: string | undefined;
+    if (decision === 'reject') {
+      const c = await confirm({ title: 'Turn down this change?', body: r.label, confirmLabel: 'Turn down', danger: true, input: { label: 'Reason (optional)' } });
+      if (!c) return;
+      note = c.value || undefined;
+    }
+    setFail(undefined);
+    try {
+      await api(`/change-requests/${r.id}/decision`, { body: { decision, note } });
+      toast(decision === 'approve' ? 'Approved: the change is made' : 'Turned down');
+      onChange();
+    } catch (e) { setFail(e); }
+    reload();
+  };
+  return (
+    <Card title="Approvals" padded={false}
+      description={superAdmin ? 'Changes directors and managers asked for. Approving makes the change as if they had made it.' : 'Changes you asked for, and what a super admin decided.'}>
+      <div className="px-5"><ErrorText error={err || fail} /></div>
+      {!rows ? <LoadingRows rows={4} /> : !rows.length ? <EmptyState icon={ClipboardCheck} title="Nothing waiting" /> : (
+        <Table head={['Change', 'Asked by', 'Status', '']}>
+          {rows.map((r) => (
+            <tr key={r.id} className="hover:bg-slate-50/70 align-top">
+              <Td><div className="text-sm text-ink">{r.label}</div>{r.note && <div className="text-xs text-slate-500 mt-0.5">Reason: {r.note}</div>}</Td>
+              <Td className="whitespace-nowrap"><div className="text-sm">{r.requested_by_name}</div><div className="text-xs text-slate-500">{fmtDateTime(r.created_at)}</div></Td>
+              <Td className="whitespace-nowrap"><Badge tone={STATUS[r.status][1]}>{STATUS[r.status][0]}</Badge>
+                {r.decided_by_name && r.status !== 'pending' && <div className="text-xs text-slate-500 mt-1">{r.decided_by_name}, {fmtDateTime(r.decided_at)}</div>}</Td>
+              <Td className="text-right whitespace-nowrap">
+                {superAdmin && r.status === 'pending' && <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => decide(r, 'reject')}>Turn down</Button>
+                  <Button size="sm" onClick={() => decide(r, 'approve')}>Approve</Button>
+                </div>}
+              </Td>
+            </tr>
+          ))}
+        </Table>
+      )}
     </Card>
   );
 }

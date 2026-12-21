@@ -6,6 +6,7 @@ import { zEmail, zGstin, zId, zMobile, zName, zPan, zText, zUsername } from '../
 import { passwordProblem } from '../security/crypto.ts';
 import { assertCompany, companyScope, inScope, userNames } from '../firestore/authz.ts';
 import { approveCompany, archiveCompany, gstinsOf, moveCompanyToGroup } from '../firestore/clients.ts';
+import { gated } from '../firestore/approvals.ts';
 import { db } from '../firestore/client.ts';
 import { HttpError, auditReq, h, parse, requireAuth, requireRole, type SessionUser } from '../firestore/http.ts';
 import { endAllSessions } from '../firestore/sessions.ts';
@@ -32,10 +33,10 @@ adminRouter.get('/users', requireRole('director', 'manager', 'employee'), h(asyn
   const rows = (await query<UserDoc>(C.users))
     .filter((u) => u.role !== 'client' && (req.user!.role === 'director' || u.status === 'active'))
     .sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || a.name.localeCompare(b.name))
-    .map(({ id, role, name, email, mobile, status, created_at, client_ids, designation_id, all_clients, username, masters }) => ({
-      id, role, name, email, mobile, status, created_at, username: username ?? null,
+    .map(({ id, role, name, email, mobile, status, created_at, client_ids, designation_id, all_clients, username, super_admin }) => ({
+      id, role, name, email, mobile, status, created_at, username: username ?? null, super_admin: !!super_admin,
       designation_id: designation_id ?? null, designation: (designation_id && titles.get(designation_id)) || null,
-      ...(req.user!.masters && { client_ids: client_ids ?? [], ...(role === 'manager' && { all_clients: all_clients !== false, masters: !!masters }) }),
+      client_ids: client_ids ?? [], ...(role === 'manager' && { all_clients: all_clients !== false }),
     }));
   // Employees only need to name a client's relationship manager.
   if (req.user!.role === 'employee') {
@@ -71,7 +72,8 @@ adminRouter.post('/users', requireRole('director', 'manager'), h(async (req, res
 async function manageableLogin(u: SessionUser, id: string): Promise<UserDoc> {
   const target = await getUserById(id);
   if (!target) throw new HttpError(404, 'Not found.');
-  if (u.role === 'director') return target;
+  if (target.super_admin && !u.super_admin) throw new HttpError(403, 'Only a super admin can change a super admin\'s login.', 'forbidden');
+  if (u.role === 'director' || u.super_admin) return target;
   if (target.role !== 'client') throw new HttpError(404, 'Not found.');
   for (const g of groupsOf(target)) if (await assertGroupInScope(u, g).then(() => true, () => false)) return target;
   throw new HttpError(404, 'Not found.');
@@ -234,7 +236,8 @@ const companyDoc = (id: string, groupId: string, b: z.infer<typeof companyFields
 adminRouter.post('/clients', requireRole('director', 'manager', 'employee'), h(async (req, res) => {
   // No contact = a client whose files the firm keeps without giving them a portal login (one can be added later).
   const b = parse(z.object({
-    group_name: zName(200).pipe(z.string().min(2)), company: companyFields, contact: contactFields.optional(),
+    // A client group needs two firms, so a new client is never one: it starts on its own, named after the firm.
+    group_name: zName(200).optional(), company: companyFields, contact: contactFields.optional(),
     work_types: zWorkTypes,
   }), req.body);
   const managerId = b.company.manager_id ?? (req.user!.role === 'manager' ? req.user!.id : undefined);
@@ -259,30 +262,57 @@ adminRouter.post('/clients', requireRole('director', 'manager', 'employee'), h(a
     await db.collection(C.users).doc(userId).update({ awaiting_approval: true });
   }
   const batch = db.batch();
-  batch.set(db.collection(C.clientGroups).doc(groupId), { id: groupId, name: b.group_name, created_at: now(), created_by: req.user!.id } satisfies ClientGroupDoc);
+  batch.set(db.collection(C.clientGroups).doc(groupId), { id: groupId, name: b.company.legal_name, created_at: now(), created_by: req.user!.id } satisfies ClientGroupDoc);
   batch.set(db.collection(C.companies).doc(companyId), { ...companyDoc(companyId, groupId, b.company, managerId, req.user!.id), work_types: b.work_types, ...(pending && { approval: 'pending' as const }) });
   await batch.commit();
   await auditReq(req, { action: 'client.created', objectType: 'client_group', objectId: groupId, companyId, details: { login: !!contact, work_types: b.work_types, pending } });
   res.status(201).json({ groupId, companyId, userId, username: login?.username ?? null, pending });
 }));
 
-/** Adds another firm to a client group: the group's logins open it too, so one login serves all its firms. */
-adminRouter.post('/clients/:groupId/companies', requireRole('director', 'manager'), h(async (req, res) => {
+/**
+ * Adds another firm to a client group: the group's logins open it too, so one login serves all its firms.
+ * It changes a client group, so a super admin approves it unless one asked.
+ */
+adminRouter.post('/clients/:groupId/companies', gated('client_group.add_firm', ['director', 'manager'], async (req) => {
   const b = parse(companyFields.extend({ work_types: zWorkTypes }), req.body);
   await checkWorkTypes(b.work_types);
   const group = await getById<ClientGroupDoc>(C.clientGroups, String(req.params.groupId));
   if (!group) throw new HttpError(404, 'Not found.');
-  if (req.user!.role === 'manager') {
+  if (req.user!.role === 'manager' && !req.user!.super_admin) {
     const mine = await query<CompanyDoc>(C.companies, { where: [['group_id', '==', group.id], ['manager_id', '==', req.user!.id]], limit: 1 });
     if (!mine.length) throw new HttpError(404, 'Not found.');
   }
   const managerId = b.manager_id ?? (req.user!.role === 'manager' ? req.user!.id : undefined);
   await checkManager(managerId);
   await checkNotExisting(b.legal_name, gstList(b));
-  const companyId = newId();
-  await db.collection(C.companies).doc(companyId).set({ ...companyDoc(companyId, group.id, b, managerId, req.user!.id), work_types: b.work_types });
-  await auditReq(req, { action: 'company.created', objectType: 'company', objectId: companyId, companyId, details: { group: group.name } });
-  res.status(201).json({ id: companyId });
+  return { label: `Add a new firm “${b.legal_name}” to the client group “${group.name}”`, status: 201, commit: async () => {
+    await checkNotExisting(b.legal_name, gstList(b));
+    const companyId = newId();
+    await db.collection(C.companies).doc(companyId).set({ ...companyDoc(companyId, group.id, b, managerId, req.user!.id), work_types: b.work_types });
+    await auditReq(req, { action: 'company.created', objectType: 'company', objectId: companyId, companyId, details: { group: group.name } });
+    return { id: companyId };
+  } };
+}));
+
+/**
+ * Makes a client group from two or more existing firms, so one login opens them all. Each firm leaves its old group;
+ * a group emptied this way brings its logins along (as when moving a firm).
+ */
+adminRouter.post('/client-groups', gated('client_group.create', ['director', 'manager'], async (req) => {
+  const b = parse(z.object({ name: zName(200).pipe(z.string().min(2)), company_ids: z.array(zId).max(200).transform((a) => [...new Set(a)]) }), req.body);
+  if (b.company_ids.length < 2) throw new HttpError(400, 'A client group needs at least two clients.');
+  const firms = await Promise.all(b.company_ids.map((id) => assertCompany(req.user!, id)));
+  return { label: `Make the client group “${b.name}” from ${firms.map((f) => f.legal_name).join(', ')}`, status: 201, commit: async () => {
+    const groupId = newId();
+    await db.collection(C.clientGroups).doc(groupId).set({ id: groupId, name: b.name, created_at: now(), created_by: req.user!.id } satisfies ClientGroupDoc);
+    // Fresh copies: moving one firm can rename or empty the group another firm is in.
+    for (const id of b.company_ids) {
+      const c = await getById<CompanyDoc>(C.companies, id);
+      if (c) await moveCompanyToGroup(c, groupId);
+    }
+    await auditReq(req, { action: 'client_group.created', objectType: 'client_group', objectId: groupId, details: { name: b.name, firms: firms.map((f) => f.legal_name) } });
+    return { id: groupId };
+  } };
 }));
 
 adminRouter.post('/clients/:groupId/users', requireRole('director', 'manager'), h(async (req, res) => {
@@ -349,16 +379,18 @@ adminRouter.put('/companies/:id/constitution', requireRole('director', 'manager'
  * Puts a firm under another client group, so that group's single login sees it (one login for all of an owner's firms).
  * Directors, or the manager of the firm who can also see the new group.
  */
-adminRouter.put('/companies/:id/group', requireRole('director', 'manager'), h(async (req, res) => {
+adminRouter.put('/companies/:id/group', gated('client_group.move_firm', ['director', 'manager'], async (req) => {
   const c = await assertCompany(req.user!, String(req.params.id));
   const { group_id } = parse(z.object({ group_id: zId }), req.body);
   if (group_id === c.group_id) throw new HttpError(400, 'The client is already in that group.');
   const [from, to] = await Promise.all([getById<ClientGroupDoc>(C.clientGroups, c.group_id), getById<ClientGroupDoc>(C.clientGroups, group_id)]);
   if (!to) throw new HttpError(404, 'Not found.');
   await assertGroupInScope(req.user!, to.id);
-  await moveCompanyToGroup(c, to.id);
-  await auditReq(req, { action: 'company.group_changed', objectType: 'company', objectId: c.id, companyId: c.id, details: { from: from?.name ?? null, to: to.name } });
-  res.json({ ok: true });
+  return { label: `Move ${c.legal_name} from “${from?.name ?? '—'}” into the client group “${to.name}”`, commit: async () => {
+    await moveCompanyToGroup(c, to.id);
+    await auditReq(req, { action: 'company.group_changed', objectType: 'company', objectId: c.id, companyId: c.id, details: { from: from?.name ?? null, to: to.name } });
+    return { ok: true };
+  } };
 }));
 
 /** The director deletes a client. Its files are kept, encrypted and out of reach, for the legal retention period. */

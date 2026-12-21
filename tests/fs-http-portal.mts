@@ -15,6 +15,7 @@ import { config } from '../server/config.ts';
 import { createApp } from '../server/firestore/app.ts';
 import { db } from '../server/firestore/client.ts';
 import { createStaffUser } from '../server/firestore/users.ts';
+import { C } from '../server/firestore/types.ts';
 import { ensureSettingDefaults } from '../server/firestore/settings.ts';
 import { ensureCategories, getDocumentMeta } from '../server/firestore/documents.ts';
 
@@ -26,6 +27,7 @@ await ensureSettingDefaults();
 await ensureCategories();
 const PW = 'correct horse 99';
 const dirId = await createStaffUser({ role: 'director', name: 'Krishna', email: 'k@firm.test', mobile: '9000000001', password: PW });
+await db.collection(C.users).doc(dirId).update({ super_admin: true }); // adds firms to client groups without asking
 const mgrId = await createStaffUser({ role: 'manager', name: 'Ambrish', email: 'a@firm.test', mobile: '9000000002', password: PW });
 const empId = await createStaffUser({ role: 'employee', name: 'Sajal', email: 's@firm.test', mobile: '9000000003', password: PW });
 await createStaffUser({ role: 'employee', name: 'Ishika', email: 'i@firm.test', mobile: '9000000005', password: PW });

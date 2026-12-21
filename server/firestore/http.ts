@@ -24,8 +24,8 @@ export interface SessionUser {
   client_group_ids?: string[];
   /** The Leads page: directors and managers manage it; employees see or edit it only when shared with them. */
   leads?: LeadAccess | 'manage' | null;
-  /** May keep the Masters: every director, and managers a director gave them to. */
-  masters?: boolean;
+  /** Keeps the Masters and approves what others change there and in client groups (staff only). */
+  super_admin?: boolean;
 }
 // Reuses the project-wide Express.Request augmentation (req.user / req.sessionHash) declared by the SQLite
 // session module; we only ever set these at runtime here, never import that module.
@@ -45,7 +45,7 @@ export const toSessionUser = (u: UserDoc): SessionUser => ({
   id: u.id, role: u.role, name: u.name, email: u.email, mobile: u.mobile,
   client_group_id: u.client_group_id, monitoring_notice_ack_at: u.monitoring_notice_ack_at, rights: rightsOf(u),
   client_group_ids: [...new Set([u.client_group_id, ...(u.extra_group_ids ?? [])].filter((g): g is string => !!g))],
-  masters: u.role === 'director' || (u.role === 'manager' && !!u.masters),
+  super_admin: u.role !== 'client' && !!u.super_admin,
   leads: u.role === 'director' || u.role === 'manager' ? 'manage' : u.role === 'employee' ? u.leads ?? null : null,
 });
 

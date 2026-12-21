@@ -29,6 +29,7 @@ export const C = {
   deletedCompanies: 'deleted_companies',
   faqs: 'faqs',
   leads: 'leads',
+  changeRequests: 'change_requests',
 } as const;
 
 export type Role = 'director' | 'manager' | 'employee' | 'client';
@@ -66,6 +67,17 @@ export interface DesignationDoc { id: string; name: string; created_at: string }
 
 /** A named set of clients the director gives to staff. Not the client's own owner group (ClientGroupDoc). */
 export interface ClientSetDoc { id: string; name: string; company_ids: string[]; member_ids: string[]; created_at: string; created_by: string }
+
+/**
+ * A Masters or client-group change someone other than a super admin asked for. It is applied, as the person who asked,
+ * only when a super admin approves it. `body` is the request's JSON, kept as text.
+ */
+export interface ChangeRequestDoc {
+  id: string; action: string; label: string; params: Record<string, string>; body: string;
+  requested_by: string; requested_by_name: string; created_at: string;
+  status: 'pending' | 'approving' | 'approved' | 'rejected';
+  decided_by?: string | null; decided_by_name?: string | null; decided_at?: string | null; note?: string | null;
+}
 
 /** A client's constitution. Same list as src/constitution.ts. */
 export const CONSTITUTIONS = [
@@ -119,8 +131,8 @@ export interface UserDoc {
   /** Managers: false once the director limits them to chosen clients (absent = every client). */
   all_clients?: boolean;
   designation_id?: string | null;
-  /** Managers: the director gave them the Masters (work types, client access, designations, file rights). */
-  masters?: boolean | null;
+  /** Super admin: keeps the Masters and approves what others change there and in client groups. Set only by scripts/set-super-admin.ts. */
+  super_admin?: boolean | null;
   /** Employees: what they may do on the Leads page, as a director or manager shared it (absent = no access). */
   leads?: LeadAccess | null;
   /** What the person signs in with; unique. Email and mobile are contact details that several logins may share. */
