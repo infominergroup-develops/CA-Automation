@@ -324,12 +324,13 @@ tasksRouter.post('/tasks/:id/access-requests', requireAuth, h(async (req, res) =
 tasksRouter.get('/access-requests', requireRole('director', 'manager'), h(async (req, res) => {
   const u = req.user!;
   const grants = await query<AccessGrantDoc>(C.accessGrants, { where: [['status', '==', 'requested']] });
+  const scope = await companyScope(u);
   const [users, companies, tasks] = await Promise.all([
     userNames(), companyMap(), Promise.all(grants.map((g) => getById<TaskDoc>(C.tasks, g.task_id))),
   ]);
   res.json(grants
     .map((g, i) => ({ g, t: tasks[i] }))
-    .filter(({ t }) => t && (u.role === 'director' || t.reviewer_id === u.id || t.created_by === u.id))
+    .filter(({ t }) => t && ((u.role === 'director' && (!scope || scope.includes(t.company_id))) || t.reviewer_id === u.id || t.created_by === u.id))
     .sort((a, b) => a.g.created_at.localeCompare(b.g.created_at))
     .map(({ g, t }) => ({
       id: g.id, task_id: g.task_id, category_ids: g.category_ids, reason: g.reason, created_at: g.created_at,

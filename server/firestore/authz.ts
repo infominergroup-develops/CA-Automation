@@ -23,9 +23,8 @@ async function computeScope(u: SessionUser): Promise<string[] | null> {
   if (u.super_admin) return null; // super admins can step into any task
   switch (u.role) {
     case 'director':
-      return null;
     case 'manager': {
-      // Every client, unless the director limited this manager in the client master. Then: ticked clients, groups,
+      // Every client, unless a super admin limited this person in Masters → Client access. Then: ticked clients, sets,
       // clients they manage or added, clients of their open tasks (as reviewer, creator or assignee) and of scheduled tasks they took.
       const me = await getById<UserDoc>(C.users, u.id);
       if (me?.all_clients !== false) return null;
@@ -100,8 +99,7 @@ export async function loadTask(u: SessionUser, taskId: string): Promise<TaskDoc>
   const t = await getTask(taskId);
   if (!t) throw new HttpError(404, 'Not found.');
   const visible =
-    u.role === 'director' ||
-    (u.role === 'manager' && (await inScope(u, t.company_id))) ||
+    ((u.role === 'director' || u.role === 'manager') && (await inScope(u, t.company_id))) ||
     (u.role === 'employee' && t.assignee_id === u.id) ||
     (u.role === 'client' && (await inScope(u, t.company_id)));
   if (!visible) throw new HttpError(404, 'Not found.');

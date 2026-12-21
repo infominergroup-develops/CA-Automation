@@ -118,7 +118,8 @@ timeRouter.get('/time/report', requireRole('director', 'manager'), h(async (req,
   const visible: TimeEntryDoc[] = [];
   for (const e of entries) {
     const companyId = e.task_id ? tasks.get(e.task_id)?.company_id : undefined;
-    if (u.role === 'director' || (companyId && (await inScope(u, companyId)))) visible.push(e);
+    // Directors see time not tied to a client too; time on a client's task only for their clients.
+    if ((u.role === 'director' && !companyId) || (companyId && (await inScope(u, companyId)))) visible.push(e);
   }
 
   const byUser = new Map<string, { name: string; task: number; nonTask: number; pending: number }>();
@@ -147,7 +148,7 @@ timeRouter.get('/time/report', requireRole('director', 'manager'), h(async (req,
   for (const [id, hours] of actual) {
     const t = tasks.get(id);
     if (!t?.estimate_hours || hours < t.estimate_hours * 1.25) continue;
-    if (u.role !== 'director' && !(await inScope(u, t.company_id))) continue;
+    if (!(await inScope(u, t.company_id))) continue;
     overEstimate.push({ id, title: t.title, company_id: t.company_id, company: t.company, estimate_hours: t.estimate_hours, actual_hours: hours });
   }
   res.json({
@@ -163,7 +164,7 @@ timeRouter.post('/time/:id/decide', requireRole('director', 'manager'), h(async 
   const e = await getById<TimeEntryDoc>(C.timeEntries, String(req.params.id));
   if (!e || e.status !== 'pending_approval') throw new HttpError(404, 'Not found.');
   if (e.user_id === req.user!.id) throw new HttpError(403, 'You cannot approve your own time.');
-  if (req.user!.role === 'manager' && e.task_id) {
+  if (e.task_id) {
     const t = await getById<TaskDoc>(C.tasks, e.task_id);
     if (!t || !(await inScope(req.user!, t.company_id))) throw new HttpError(404, 'Not found.');
   }

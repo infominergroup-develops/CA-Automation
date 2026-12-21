@@ -262,6 +262,20 @@ try {
   check('manager still sets their client\'s password', (await mgr2.post(`/api/users/${a.data.userId}/password`, { password: 'raj again pass 99' })).status === 200);
   const resets = (await db.collection(C.audit).where('action', '==', 'user.password_set').get()).size;
   check('each reset is audited', resets === 4, resets);
+
+  /* ---------- Directors see only their clients once a super admin limits them, like managers ---------- */
+  const names = async () => ((await dir.get('/api/companies')).data as { legal_name: string }[]).map((c) => c.legal_name);
+  check('a director sees every client by default', (await names()).includes('Mehta Steels'));
+  check('a director cannot limit (or widen) their own access', (await dir.put(`/api/users/${dirId}/clients`, { company_ids: [], all_clients: true })).status === 400);
+  check('a super admin is never limited', (await sa.put(`/api/users/${saId}/clients`, { company_ids: [], all_clients: false })).status === 404);
+  check('a super admin limits the director', (await sa.put(`/api/users/${dirId}/clients`, { company_ids: [a.data.companyId], all_clients: false })).status === 200);
+  check('the staff list shows it', ((await sa.get('/api/users')).data as { id: string; all_clients?: boolean }[]).find((p) => p.id === dirId)?.all_clients === false);
+  const limited = await names();
+  check('now the director sees their ticked and own-added clients, not others', limited.includes('Gupta Traders') && !limited.includes('Mehta Steels'), limited);
+  check('another client\'s page is not found', (await dir.get(`/api/companies/${x.data.companyId}`)).status === 404);
+  check('a director can be put in a client set', (await sa.put(`/api/client-sets/${(await sa.post('/api/client-sets', { name: 'Directors' })).data.id}`, { company_ids: [x.data.companyId], member_ids: [dirId] })).status === 200
+    && (await names()).includes('Mehta Steels'));
+  check('a super admin gives every client back', (await sa.put(`/api/users/${dirId}/clients`, { company_ids: [], all_clients: true })).status === 200);
 } finally {
   server.close();
 }

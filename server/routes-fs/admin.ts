@@ -36,7 +36,7 @@ adminRouter.get('/users', requireRole('director', 'manager', 'employee'), h(asyn
     .map(({ id, role, name, email, mobile, status, created_at, client_ids, designation_id, all_clients, username, super_admin }) => ({
       id, role, name, email, mobile, status, created_at, username: username ?? null, super_admin: !!super_admin,
       designation_id: designation_id ?? null, designation: (designation_id && titles.get(designation_id)) || null,
-      client_ids: client_ids ?? [], ...(role === 'manager' && { all_clients: all_clients !== false }),
+      client_ids: client_ids ?? [], ...((role === 'manager' || role === 'director') && { all_clients: all_clients !== false }),
     }));
   // Employees only need to name a client's relationship manager.
   if (req.user!.role === 'employee') {
@@ -68,14 +68,15 @@ adminRouter.post('/users', requireRole('director', 'manager'), h(async (req, res
 }));
 
 /**
- * The login someone may manage: directors any (staff or client); managers only client logins of their clients.
+ * The login someone may manage: super admins any; directors any staff login; directors and managers the client logins
+ * of their clients.
  * 404 otherwise, so a login out of reach looks the same as one that does not exist.
  */
 async function manageableLogin(u: SessionUser, id: string): Promise<UserDoc> {
   const target = await getUserById(id);
   if (!target) throw new HttpError(404, 'Not found.');
   if (target.super_admin && !u.super_admin) throw new HttpError(403, 'Only a super admin can change a super admin\'s login.', 'forbidden');
-  if (u.role === 'director' || u.super_admin) return target;
+  if (u.super_admin || (u.role === 'director' && target.role !== 'client')) return target;
   if (target.role !== 'client') throw new HttpError(404, 'Not found.');
   for (const g of groupsOf(target)) if (await assertGroupInScope(u, g).then(() => true, () => false)) return target;
   throw new HttpError(404, 'Not found.');
@@ -283,7 +284,7 @@ adminRouter.post('/clients/:groupId/companies', gated('client_group.add_firm', [
   if (req.user!.role === 'manager' && !req.user!.super_admin) {
     const mine = await query<CompanyDoc>(C.companies, { where: [['group_id', '==', group.id], ['manager_id', '==', req.user!.id]], limit: 1 });
     if (!mine.length) throw new HttpError(404, 'Not found.');
-  }
+  } else await assertGroupInScope(req.user!, group.id); // a director limited to some clients
   const managerId = b.manager_id ?? (req.user!.role === 'manager' ? req.user!.id : undefined);
   await checkManager(managerId);
   await checkNotExisting(b.legal_name, gstList(b));

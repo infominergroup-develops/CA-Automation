@@ -149,8 +149,8 @@ masterRouter.put('/client-sets/:id', gated('master.client_set_change', ASK, asyn
   if (!set) throw new HttpError(404, 'Not found.');
   if (b.company_ids) await checkCompanies(b.company_ids);
   if (b.member_ids) {
-    const staff = new Set((await query<UserDoc>(C.users)).filter((u) => u.role === 'employee' || u.role === 'manager').map((u) => u.id));
-    if (!b.member_ids.every((id) => staff.has(id))) throw new HttpError(400, 'Only employees and managers can be given a group.');
+    const staff = new Set((await query<UserDoc>(C.users)).filter((u) => u.role !== 'client' && !u.super_admin).map((u) => u.id));
+    if (!b.member_ids.every((id) => staff.has(id))) throw new HttpError(400, 'Only staff (not super admins) can be given a group.');
   }
   const what = [b.name && b.name !== set.name && `rename to “${b.name}”`, b.company_ids && `${b.company_ids.length} clients`, b.member_ids && `${b.member_ids.length} staff`].filter(Boolean).join(', ');
   return { label: `Change client set “${set.name}”: ${what || 'no change'}`, commit: async () => {
@@ -179,12 +179,14 @@ masterRouter.put('/users/:id/clients', gated('master.user_clients', ASK, async (
   const { company_ids, all_clients } = parse(z.object({ company_ids: ids, all_clients: z.boolean().optional() }), req.body);
   const ref = db.collection(C.users).doc(String(req.params.id));
   const u = (await ref.get()).data() as UserDoc | undefined;
-  if (!u || (u.role !== 'employee' && u.role !== 'manager')) throw new HttpError(404, 'Not found.');
+  // Super admins always see every client; directors and managers see every client unless limited here.
+  if (!u || u.role === 'client' || u.super_admin) throw new HttpError(404, 'Not found.');
   await checkCompanies(company_ids);
-  const every = u.role === 'manager' && (all_clients ?? u.all_clients !== false);
+  const limitable = u.role === 'manager' || u.role === 'director';
+  const every = limitable && (all_clients ?? u.all_clients !== false);
   return { label: `Set the clients ${u.name} sees: ${every ? 'every client' : `${company_ids.length} ticked`}`, commit: async () => {
-    await ref.update({ client_ids: company_ids, ...(u.role === 'manager' && all_clients !== undefined && { all_clients }), updated_at: now() });
-    await auditReq(req, { action: 'user.clients_set', objectType: 'user', objectId: ref.id, details: { clients: company_ids.length, ...(u.role === 'manager' && { all_clients: every }) } });
+    await ref.update({ client_ids: company_ids, ...(limitable && all_clients !== undefined && { all_clients }), updated_at: now() });
+    await auditReq(req, { action: 'user.clients_set', objectType: 'user', objectId: ref.id, details: { clients: company_ids.length, ...(limitable && { all_clients: every }) } });
     return { ok: true };
   } };
 }));

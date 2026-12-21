@@ -11,7 +11,7 @@ import {
 interface Client { id: string; legal_name: string; group_name: string; work_types: string[] }
 interface WorkType { id: string; name: string }
 interface ClientSet { id: string; name: string; company_ids: string[]; member_ids: string[] }
-interface Staff { id: string; name: string; role: string; status: string; client_ids?: string[]; designation_id?: string | null; all_clients?: boolean }
+interface Staff { id: string; name: string; role: string; status: string; client_ids?: string[]; designation_id?: string | null; all_clients?: boolean; super_admin?: boolean }
 interface Designation { id: string; name: string }
 
 type Section = 'work' | 'tasks' | 'groups' | 'staff' | 'titles' | 'rights' | 'approvals';
@@ -44,7 +44,8 @@ export function ClientMaster() {
   const [sets, e3, reloadSets] = useLoad(() => api<ClientSet[]>('/client-sets'));
   const [staff, e4, reloadStaff] = useLoad(() => api<Staff[]>('/users'));
   const [titles, e5, reloadTitles] = useLoad(() => api<Designation[]>('/designations'));
-  const team = (staff ?? []).filter((s) => s.status === 'active' && (s.role === 'employee' || s.role === 'manager'));
+  // Super admins always see every client; everyone else on the staff is limited here.
+  const team = (staff ?? []).filter((s) => s.status === 'active' && s.role !== 'client' && !s.super_admin);
   const ready = clients && types && sets && staff && titles;
   const count: Partial<Record<Section, number>> = { work: types?.length, groups: sets?.length, titles: titles?.length };
   return (
@@ -271,9 +272,9 @@ function EmployeeAccess({ clients, sets, staff, onChange }: { clients: Client[];
   const [who, setWho] = useState(staff.find((s) => s.id !== me.id)?.id ?? '');
   const [q, setQ] = useState('');
   const person = staff.find((s) => s.id === who);
-  const sees = (s: Staff) => (s.role === 'manager' && s.all_clients !== false ? 'Every client' : `${s.client_ids?.length ?? 0} ticked`);
+  const sees = (s: Staff) => (s.role !== 'employee' && s.all_clients !== false ? 'Every client' : `${s.client_ids?.length ?? 0} ticked`);
   const shown = staff.filter((s) => s.name.toLowerCase().includes(q.toLowerCase()));
-  if (!staff.length) return <Card><EmptyState icon={Users} title="No employees or managers yet" /></Card>;
+  if (!staff.length) return <Card><EmptyState icon={Users} title="No staff yet" /></Card>;
   return (
     <div className="grid lg:grid-cols-[18rem_1fr] gap-6 items-start">
       <Card title="People" padded={false}>
@@ -292,8 +293,8 @@ function EmployeeAccess({ clients, sets, staff, onChange }: { clients: Client[];
       </Card>
       {person ? (
         <Card title={person.name} description="They also see clients from their sets, clients they manage or added, and clients of their open tasks.">
-          {person.id === me.id && me.role !== 'director'
-            ? <p className="text-sm text-slate-500">Ask a director to change your own access.</p>
+          {person.id === me.id && !me.super_admin
+            ? <p className="text-sm text-slate-500">Ask a super admin to change your own access.</p>
             : <div className="space-y-4"><EmployeeTicks key={person.id} person={person} clients={clients} sets={sets} onSaved={onChange} /></div>}
         </Card>
       ) : <Card><EmptyState icon={Users} title="Pick a person">Choose someone on the left to tick the clients they see.</EmptyState></Card>}
@@ -304,7 +305,7 @@ function EmployeeAccess({ clients, sets, staff, onChange }: { clients: Client[];
 function EmployeeTicks({ person, clients, sets, onSaved }: { person: Staff; clients: Client[]; sets: ClientSet[]; onSaved: () => void }) {
   const toast = useToast();
   const [picked, setPicked] = useState(new Set(person.client_ids ?? []));
-  const manager = person.role === 'manager';
+  const manager = person.role === 'manager' || person.role === 'director'; // may see every client; employees never do
   const [everyClient, setEveryClient] = useState(manager && person.all_clients !== false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>();
